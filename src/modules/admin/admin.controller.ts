@@ -1,0 +1,125 @@
+import type { RequestHandler } from "express";
+import { parseBody, parseQuery, requireIdempotencyKey, uuidParam } from "../../api/middleware/validation.middleware";
+import type { ApiDeps } from "../../shared/types/deps";
+import { listAuditPage } from "../audit/audit.service";
+import {
+  createProduct,
+  listProducts,
+  listSuppliers,
+  productSchema,
+  productUpdateSchema,
+  supplierSchema,
+  upsertSupplier,
+  updateProduct,
+} from "../catalog/catalog.service";
+import { actorOf } from "../integrations/integration.controller";
+import { createReservation, createReservationSchema, voidReservedNumbers, voidReservedSchema } from "../invoice-series/reservation.service";
+import { listSeries, seriesRegister } from "../invoice-series/series.service";
+import { adminCreditSchema, issueAdminCreditNote } from "../invoices/credit-note.service";
+import { issueReservedInvoice, reservedInvoiceSchema, type IssuanceDeps } from "../invoices/invoice.service";
+import {
+  adminDocumentUrl,
+  callbackDetail,
+  invoiceDetail,
+  listCallbacksPage,
+  listEventsPage,
+  listInvoicesPage,
+  operationalMetrics,
+  regenerateDocument,
+  replayCallback,
+  replayEvent,
+} from "./admin.service";
+import { auditQuery, callbackListQuery, cancelSchema, eventListQuery, invoiceListQuery, registerQuery, replayReasonSchema } from "./admin.validation";
+
+type H = RequestHandler;
+
+export const adminHandlers = (deps: ApiDeps) => {
+  const issuance: IssuanceDeps = {
+    db: deps.db,
+    invoicePrefix: deps.env.INVOICE_SERIES_PREFIX,
+    creditNotePrefix: deps.env.CREDIT_NOTE_SERIES_PREFIX,
+  };
+  const ttl = deps.env.DOCUMENT_URL_TTL_SECONDS;
+
+  return {
+    // ---- catalogue (finance owns GST rates) ----
+    listProducts: (async (_req, res) => void res.json({ items: await listProducts(deps.db) })) as H,
+    createProduct: (async (req, res) => void res.status(201).json(await createProduct(deps.db, actorOf(req), parseBody(req, productSchema)))) as H,
+    updateProduct: (async (req, res) =>
+      void res.json(await updateProduct(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, productUpdateSchema)))) as H,
+    listSuppliers: (async (_req, res) => void res.json({ items: await listSuppliers(deps.db) })) as H,
+    createSupplier: (async (req, res) =>
+      void res
+        .status(201)
+        .json(await upsertSupplier(deps.db, actorOf(req), parseBody(req, supplierSchema), { makeDefault: req.query["default"] === "true" }))) as H,
+    updateSupplier: (async (req, res) =>
+      void res.json(
+        await upsertSupplier(deps.db, actorOf(req), parseBody(req, supplierSchema), {
+          id: uuidParam(req, "id"),
+          ...(req.query["default"] === "true" && { makeDefault: true }),
+        }),
+      )) as H,
+
+    // ---- series, reservations, register ----
+    listSeries: (async (_req, res) => void res.json({ items: await listSeries(deps.db) })) as H,
+    register: (async (req, res) => {
+      const q = parseQuery(req, registerQuery);
+      res.json(await seriesRegister(deps.db, uuidParam(req, "id"), q.after, q.limit));
+    }) as H,
+    createReservation: (async (req, res) =>
+      void res.status(201).json(await createReservation(deps.db, actorOf(req), deps.env.INVOICE_SERIES_PREFIX, parseBody(req, createReservationSchema)))) as H,
+    useReservation: (async (req, res) => {
+      const key = requireIdempotencyKey(req);
+      const result = await issueReservedInvoice(issuance, actorOf(req), uuidParam(req, "id"), key, parseBody(req, reservedInvoiceSchema));
+      res.status(result.replayed ? 200 : 201).json(result);
+    }) as H,
+    voidReservation: (async (req, res) =>
+      void res.json(await voidReservedNumbers(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, voidReservedSchema)))) as H,
+
+    // ---- invoices & credit notes ----
+    listInvoices: (async (req, res) => void res.json(await listInvoicesPage(deps.db, parseQuery(req, invoiceListQuery)))) as H,
+    getInvoice: (async (req, res) => void res.json(await invoiceDetail(deps.db, uuidParam(req, "id")))) as H,
+    cancelInvoice: (async (req, res) => {
+      const key = requireIdempotencyKey(req);
+      const { reason } = parseBody(req, cancelSchema);
+      const result = await issueAdminCreditNote(issuance, actorOf(req), uuidParam(req, "id"), key, { kind: "FULL", reason });
+      res.status(result.replayed ? 200 : 201).json(result);
+    }) as H,
+    creditInvoice: (async (req, res) => {
+      const key = requireIdempotencyKey(req);
+      const result = await issueAdminCreditNote(issuance, actorOf(req), uuidParam(req, "id"), key, parseBody(req, adminCreditSchema));
+      res.status(result.replayed ? 200 : 201).json(result);
+    }) as H,
+    invoiceDocument: (async (req, res) => void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "invoice"))) as H,
+    creditNoteDocument: (async (req, res) => void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "credit_note"))) as H,
+    regenerateDocument: (async (req, res) => {
+      await regenerateDocument(deps.db, actorOf(req), uuidParam(req, "id"));
+      res.status(202).json({ queued: true });
+    }) as H,
+
+    // ---- events, callbacks, audit, metrics ----
+    listEvents: (async (req, res) => void res.json(await listEventsPage(deps.db, parseQuery(req, eventListQuery)))) as H,
+    replayEvent: (async (req, res) => {
+      await replayEvent(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, replayReasonSchema).reason);
+      res.status(202).json({ queued: true });
+    }) as H,
+    listCallbacks: (async (req, res) => void res.json(await listCallbacksPage(deps.db, parseQuery(req, callbackListQuery)))) as H,
+    getCallback: (async (req, res) => void res.json(await callbackDetail(deps.db, uuidParam(req, "id")))) as H,
+    replayCallback: (async (req, res) => {
+      await replayCallback(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, replayReasonSchema).reason);
+      res.status(202).json({ queued: true });
+    }) as H,
+    listAudit: (async (req, res) => {
+      const q = parseQuery(req, auditQuery);
+      res.json(
+        await listAuditPage(deps.db, {
+          limit: q.limit,
+          ...(q.before && { beforeId: BigInt(q.before) }),
+          ...(q.entityType && { entityType: q.entityType }),
+          ...(q.entityId && { entityId: q.entityId }),
+        }),
+      );
+    }) as H,
+    metrics: (async (_req, res) => void res.json(await operationalMetrics(deps))) as H,
+  };
+};

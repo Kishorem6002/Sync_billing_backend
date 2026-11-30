@@ -1,0 +1,501 @@
+// EFIQ Sync Billing — PostgreSQL schema.
+// Constraints Prisma cannot express (btree_gist exclusion, CHECKs, append-only and
+// no-delete triggers) live in the SQL migrations under prisma/migrations.
+// Money is stored as integer paise (BigInt). Rates are basis points (1800 = 18%).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum IntegrationStatus {
+  PENDING
+  ACTIVE
+  DISABLED
+}
+
+enum ApiKeyStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum DocumentType {
+  INVOICE
+  CREDIT_NOTE
+}
+
+enum SeriesStatus {
+  ACTIVE
+  CLOSED
+}
+
+enum ReservationStatus {
+  OPEN
+  CLOSED
+}
+
+enum ReservedNumberState {
+  RESERVED
+  USED
+  VOIDED
+}
+
+enum EventType {
+  INVOICE_REQUEST
+  CREDIT_NOTE_REQUEST
+}
+
+enum EventStatus {
+  ACCEPTED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum OutboxKind {
+  PROCESS_EVENT
+  RENDER_PDF
+  SEND_CALLBACK
+}
+
+enum OutboxStatus {
+  PENDING
+  DISPATCHED
+}
+
+enum InvoiceStatus {
+  ISSUED
+  CANCELLED
+}
+
+enum DocumentStatus {
+  PENDING
+  GENERATED
+  FAILED
+}
+
+enum PaymentStatus {
+  PAID
+  UNPAID
+}
+
+enum SupplyType {
+  INTRA_STATE
+  INTER_STATE
+}
+
+enum CreditNoteKind {
+  FULL
+  PARTIAL
+}
+
+enum CallbackStatus {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
+/// Single administrative role with full access to every admin operation.
+enum AdminRole {
+  ADMIN
+}
+
+enum AdminUserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum ActorType {
+  ADMIN
+  INTEGRATION
+  SYSTEM
+}
+
+/// Legal supplier (one GSTIN). Snapshotted onto every invoice at issue.
+model Supplier {
+  id           String   @id @default(uuid()) @db.Uuid
+  legalName    String   @map("legal_name")
+  tradeName    String?  @map("trade_name")
+  gstin        String   @unique
+  stateCode    String   @map("state_code") @db.Char(2)
+  addressLine1 String   @map("address_line_1")
+  addressLine2 String?  @map("address_line_2")
+  city         String
+  state        String
+  postalCode   String   @map("postal_code")
+  country      String   @default("India")
+  email        String?
+  phone        String?
+  isDefault    Boolean  @default(false) @map("is_default")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  series       InvoiceSeries[]
+  integrations Integration[]
+  invoices     Invoice[]
+
+  @@map("supplier")
+}
+
+/// GST catalogue managed by finance. Apps send product_code; rate and HSN/SAC come from here.
+model Product {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String
+  hsnSac      String   @map("hsn_sac")
+  gstRateBp   Int      @map("gst_rate_bp")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("product")
+}
+
+model Integration {
+  id                String            @id @default(uuid()) @db.Uuid
+  code              String            @unique
+  name              String
+  description       String?
+  status            IntegrationStatus @default(PENDING)
+  supplierId        String            @map("supplier_id") @db.Uuid
+  callbackUrl       String?           @map("callback_url")
+  permissions       String[]
+  branding          Json              @default("{}")
+  webhookSecretEnc  String            @map("webhook_secret_enc")
+  rateLimitPerMin   Int?              @map("rate_limit_per_min")
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  supplier  Supplier           @relation(fields: [supplierId], references: [id])
+  apiKeys   IntegrationApiKey[]
+  events    IntegrationEvent[]
+  invoices  Invoice[]
+  callbacks Callback[]
+
+  @@map("integration")
+}
+
+model IntegrationApiKey {
+  id            String       @id @default(uuid()) @db.Uuid
+  integrationId String       @map("integration_id") @db.Uuid
+  keyId         String       @unique @map("key_id")
+  secretEnc     String       @map("secret_enc")
+  status        ApiKeyStatus @default(ACTIVE)
+  /// Set during rotation: the old key keeps working until this instant.
+  expiresAt     DateTime?    @map("expires_at") @db.Timestamptz(3)
+  lastUsedAt    DateTime?    @map("last_used_at") @db.Timestamptz(3)
+  revokedAt     DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  integration Integration @relation(fields: [integrationId], references: [id])
+
+  @@index([integrationId])
+  @@map("integration_api_key")
+}
+
+model InvoiceSeries {
+  id           String       @id @default(uuid()) @db.Uuid
+  supplierId   String       @map("supplier_id") @db.Uuid
+  documentType DocumentType @map("document_type")
+  fyCode       String       @map("fy_code") @db.Char(4)
+  fyStart      DateTime     @map("fy_start") @db.Date
+  fyEnd        DateTime     @map("fy_end") @db.Date
+  /// Full prefix including separators, e.g. "EFIQ/2627/".
+  prefix       String
+  padWidth     Int          @default(5) @map("pad_width")
+  nextNumber   Int          @default(1) @map("next_number")
+  maxNumber    Int          @default(99999) @map("max_number")
+  status       SeriesStatus @default(ACTIVE)
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  supplier     Supplier            @relation(fields: [supplierId], references: [id])
+  reservations InvoiceReservation[]
+  invoices     Invoice[]
+  creditNotes  CreditNote[]
+
+  @@unique([supplierId, documentType, fyCode])
+  @@map("invoice_series")
+}
+
+model InvoiceReservation {
+  id          String            @id @default(uuid()) @db.Uuid
+  seriesId    String            @map("series_id") @db.Uuid
+  startNo     Int               @map("start_no")
+  endNo       Int               @map("end_no")
+  purpose     String
+  status      ReservationStatus @default(OPEN)
+  createdById String            @map("created_by_id") @db.Uuid
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  closedAt    DateTime?         @map("closed_at") @db.Timestamptz(3)
+
+  series  InvoiceSeries    @relation(fields: [seriesId], references: [id])
+  numbers ReservedNumber[]
+
+  @@index([seriesId, startNo])
+  @@map("invoice_reservation")
+}
+
+model ReservedNumber {
+  id            String              @id @default(uuid()) @db.Uuid
+  reservationId String              @map("reservation_id") @db.Uuid
+  seriesId      String              @map("series_id") @db.Uuid
+  seq           Int
+  state         ReservedNumberState @default(RESERVED)
+  invoiceId     String?             @unique @map("invoice_id") @db.Uuid
+  voidNote      String?             @map("void_note")
+  closedById    String?             @map("closed_by_id") @db.Uuid
+  closedAt      DateTime?           @map("closed_at") @db.Timestamptz(3)
+
+  reservation InvoiceReservation @relation(fields: [reservationId], references: [id])
+
+  @@unique([seriesId, seq])
+  @@index([reservationId, state, seq])
+  @@map("reserved_number")
+}
+
+model IntegrationEvent {
+  id                  String      @id @default(uuid()) @db.Uuid
+  integrationId       String      @map("integration_id") @db.Uuid
+  type                EventType
+  idempotencyKey      String      @map("idempotency_key")
+  sourceTransactionId String      @map("source_transaction_id")
+  payload             Json
+  payloadHash         String      @map("payload_hash") @db.Char(64)
+  status              EventStatus @default(ACCEPTED)
+  attempts            Int         @default(0)
+  errorCode           String?     @map("error_code")
+  errorMessage        String?     @map("error_message")
+  invoiceId           String?     @unique @map("invoice_id") @db.Uuid
+  creditNoteId        String?     @unique @map("credit_note_id") @db.Uuid
+  requestId           String?     @map("request_id")
+  createdAt           DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  completedAt         DateTime?   @map("completed_at") @db.Timestamptz(3)
+
+  integration Integration @relation(fields: [integrationId], references: [id])
+
+  @@unique([integrationId, idempotencyKey])
+  @@unique([integrationId, type, sourceTransactionId])
+  @@index([status, createdAt])
+  @@map("integration_event")
+}
+
+model Outbox {
+  id           String       @id @default(uuid()) @db.Uuid
+  kind         OutboxKind
+  aggregateId  String       @map("aggregate_id") @db.Uuid
+  status       OutboxStatus @default(PENDING)
+  attempts     Int          @default(0)
+  availableAt  DateTime     @default(now()) @map("available_at") @db.Timestamptz(3)
+  claimedBy    String?      @map("claimed_by")
+  claimedUntil DateTime?    @map("claimed_until") @db.Timestamptz(3)
+  dispatchedAt DateTime?    @map("dispatched_at") @db.Timestamptz(3)
+  lastError    String?      @map("last_error")
+  createdAt    DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([status, availableAt])
+  @@index([aggregateId])
+  @@map("outbox")
+}
+
+model Invoice {
+  id                  String         @id @default(uuid()) @db.Uuid
+  seriesId            String         @map("series_id") @db.Uuid
+  seq                 Int
+  number              String         @unique
+  supplierId          String         @map("supplier_id") @db.Uuid
+  integrationId       String?        @map("integration_id") @db.Uuid
+  eventId             String?        @unique @map("event_id") @db.Uuid
+  adminRequestKey     String?        @unique @map("admin_request_key")
+  sourceTransactionId String?        @map("source_transaction_id")
+  invoiceDate         DateTime       @map("invoice_date") @db.Date
+  issuedAt            DateTime       @default(now()) @map("issued_at") @db.Timestamptz(3)
+  status              InvoiceStatus  @default(ISSUED)
+  documentStatus      DocumentStatus @default(PENDING) @map("document_status")
+  paymentStatus       PaymentStatus  @map("payment_status")
+  currency            String         @default("INR") @db.Char(3)
+  supplyType          SupplyType     @map("supply_type")
+  placeOfSupply       String         @map("place_of_supply") @db.Char(2)
+  taxableValue        BigInt         @map("taxable_value")
+  cgstAmount          BigInt         @map("cgst_amount")
+  sgstAmount          BigInt         @map("sgst_amount")
+  igstAmount          BigInt         @map("igst_amount")
+  totalAmount         BigInt         @map("total_amount")
+  creditedAmount      BigInt         @default(0) @map("credited_amount")
+  customer            Json
+  supplierSnapshot    Json           @map("supplier_snapshot")
+  brandingSnapshot    Json           @map("branding_snapshot")
+  payment             Json?
+  pdfS3Key            String?        @map("pdf_s3_key")
+  pdfSha256           String?        @map("pdf_sha256") @db.Char(64)
+  pdfGeneratedAt      DateTime?      @map("pdf_generated_at") @db.Timestamptz(3)
+  cancelledAt         DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  createdById         String?        @map("created_by_id") @db.Uuid
+
+  series      InvoiceSeries @relation(fields: [seriesId], references: [id])
+  supplier    Supplier      @relation(fields: [supplierId], references: [id])
+  integration Integration?  @relation(fields: [integrationId], references: [id])
+  lines       InvoiceLine[]
+  creditNotes CreditNote[]
+
+  @@unique([seriesId, seq])
+  @@index([integrationId, issuedAt, id])
+  @@index([issuedAt, id])
+  @@index([integrationId, sourceTransactionId])
+  @@map("invoice")
+}
+
+model InvoiceLine {
+  id           String  @id @default(uuid()) @db.Uuid
+  invoiceId    String  @map("invoice_id") @db.Uuid
+  lineNo       Int     @map("line_no")
+  productCode  String  @map("product_code")
+  name         String
+  description  String?
+  hsnSac       String  @map("hsn_sac")
+  /// Quantity scaled by 1000 (3 decimal places).
+  quantityMilli BigInt @map("quantity_milli")
+  unitPrice    BigInt  @map("unit_price")
+  discount     BigInt
+  taxableValue BigInt  @map("taxable_value")
+  gstRateBp    Int     @map("gst_rate_bp")
+  cgstAmount   BigInt  @map("cgst_amount")
+  sgstAmount   BigInt  @map("sgst_amount")
+  igstAmount   BigInt  @map("igst_amount")
+  totalAmount  BigInt  @map("total_amount")
+
+  invoice         Invoice          @relation(fields: [invoiceId], references: [id])
+  creditNoteLines CreditNoteLine[]
+
+  @@unique([invoiceId, lineNo])
+  @@map("invoice_line")
+}
+
+model CreditNote {
+  id              String         @id @default(uuid()) @db.Uuid
+  seriesId        String         @map("series_id") @db.Uuid
+  seq             Int
+  number          String         @unique
+  invoiceId       String         @map("invoice_id") @db.Uuid
+  eventId         String?        @unique @map("event_id") @db.Uuid
+  adminRequestKey String?        @unique @map("admin_request_key")
+  kind            CreditNoteKind
+  reason          String
+  refundReference String?        @map("refund_reference")
+  noteDate        DateTime       @map("note_date") @db.Date
+  issuedAt        DateTime       @default(now()) @map("issued_at") @db.Timestamptz(3)
+  documentStatus  DocumentStatus @default(PENDING) @map("document_status")
+  taxableValue    BigInt         @map("taxable_value")
+  cgstAmount      BigInt         @map("cgst_amount")
+  sgstAmount      BigInt         @map("sgst_amount")
+  igstAmount      BigInt         @map("igst_amount")
+  totalAmount     BigInt         @map("total_amount")
+  pdfS3Key        String?        @map("pdf_s3_key")
+  pdfSha256       String?        @map("pdf_sha256") @db.Char(64)
+  pdfGeneratedAt  DateTime?      @map("pdf_generated_at") @db.Timestamptz(3)
+  createdById     String?        @map("created_by_id") @db.Uuid
+
+  series  InvoiceSeries    @relation(fields: [seriesId], references: [id])
+  invoice Invoice          @relation(fields: [invoiceId], references: [id])
+  lines   CreditNoteLine[]
+
+  @@unique([seriesId, seq])
+  @@index([invoiceId])
+  @@map("credit_note")
+}
+
+model CreditNoteLine {
+  id            String @id @default(uuid()) @db.Uuid
+  creditNoteId  String @map("credit_note_id") @db.Uuid
+  invoiceLineId String @map("invoice_line_id") @db.Uuid
+  taxableValue  BigInt @map("taxable_value")
+  gstRateBp     Int    @map("gst_rate_bp")
+  cgstAmount    BigInt @map("cgst_amount")
+  sgstAmount    BigInt @map("sgst_amount")
+  igstAmount    BigInt @map("igst_amount")
+  totalAmount   BigInt @map("total_amount")
+
+  creditNote  CreditNote  @relation(fields: [creditNoteId], references: [id])
+  invoiceLine InvoiceLine @relation(fields: [invoiceLineId], references: [id])
+
+  @@index([invoiceLineId])
+  @@map("credit_note_line")
+}
+
+model Callback {
+  id             String         @id @default(uuid()) @db.Uuid
+  /// Stable event_id sent to the app; identical on every retry and replay.
+  eventId        String         @unique @default(uuid()) @map("event_id") @db.Uuid
+  integrationId  String         @map("integration_id") @db.Uuid
+  eventName      String         @map("event_name")
+  payload        Json
+  status         CallbackStatus @default(PENDING)
+  attempts       Int            @default(0)
+  lastStatusCode Int?           @map("last_status_code")
+  lastError      String?        @map("last_error")
+  deliveredAt    DateTime?      @map("delivered_at") @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  integration Integration       @relation(fields: [integrationId], references: [id])
+  attemptLog  CallbackAttempt[]
+
+  @@index([integrationId, createdAt, id])
+  @@index([status, createdAt])
+  @@map("callback")
+}
+
+model CallbackAttempt {
+  id         String   @id @default(uuid()) @db.Uuid
+  callbackId String   @map("callback_id") @db.Uuid
+  attemptNo  Int      @map("attempt_no")
+  url        String
+  statusCode Int?     @map("status_code")
+  error      String?
+  durationMs Int      @map("duration_ms")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  callback Callback @relation(fields: [callbackId], references: [id])
+
+  @@index([callbackId, attemptNo])
+  @@map("callback_attempt")
+}
+
+model AdminUser {
+  id               String          @id @default(uuid()) @db.Uuid
+  email            String          @unique
+  name             String
+  passwordHash     String          @map("password_hash")
+  role             AdminRole
+  status           AdminUserStatus @default(ACTIVE)
+  failedLoginCount Int             @default(0) @map("failed_login_count")
+  lockedUntil      DateTime?       @map("locked_until") @db.Timestamptz(3)
+  lastLoginAt      DateTime?       @map("last_login_at") @db.Timestamptz(3)
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("admin_user")
+}
+
+/// Append-only (enforced by trigger).
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  actorType  ActorType @map("actor_type")
+  actorId    String?   @map("actor_id")
+  action     String
+  entityType String    @map("entity_type")
+  entityId   String?   @map("entity_id")
+  details    Json      @default("{}")
+  requestId  String?   @map("request_id")
+  ip         String?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_log")
+}

@@ -1,0 +1,342 @@
+import { z } from "zod";
+import type { Prisma } from "../../generated/prisma/client";
+import type { Db } from "../../infrastructure/database/prisma";
+import { isUniqueViolation, withTransaction, type Tx } from "../../infrastructure/database/transaction";
+import { IDEMPOTENCY_KEY_PATTERN } from "../../shared/config/constants";
+import { AppError, isAppError } from "../../shared/errors/app.error";
+import { parseMoney } from "../../shared/utils/money";
+import { financialYearOf, istDateOnly } from "../../shared/utils/time";
+import { customerSchema, invoiceRequestSchema, itemSchema, type InvoiceRequest } from "../../shared/validators/invoice-request.schema";
+import { audit, adminAudit, type AdminActor } from "../audit/audit.service";
+import { createCallbackInTx } from "../callbacks/callback.repository";
+import { allocateNumber, formatDocumentNumber, type AllocatedNumber } from "../invoice-series/number-allocator.service";
+import { markReservedUsed, takeNextReservedNumber } from "../invoice-series/reservation.service";
+import { insertOutbox } from "../outbox/outbox.repository";
+import { calculateInvoice } from "./invoice-calculator.service";
+import { loadProducts, lockEvent } from "./invoice.repository";
+import type { CalculatedInvoice, CustomerSnapshot, PaymentSnapshot, SupplierSnapshot } from "./invoice.types";
+
+export interface IssuanceDeps {
+  db: Db;
+  invoicePrefix: string;
+  creditNotePrefix: string;
+}
+
+export type ProcessOutcome = { kind: "ISSUED"; documentId: string; number: string } | { kind: "ALREADY_DONE" } | { kind: "FAILED"; code: string };
+
+type CustomerInput = z.infer<typeof customerSchema>;
+
+export function customerSnapshot(c: CustomerInput): CustomerSnapshot {
+  const a = c.billing_address;
+  return {
+    externalCustomerId: c.external_customer_id,
+    name: c.name,
+    email: c.email,
+    phone: c.phone ?? null,
+    gstin: c.gstin ?? null,
+    billingAddress: {
+      addressLine1: a.address_line_1,
+      addressLine2: a.address_line_2 ?? null,
+      city: a.city,
+      state: a.state,
+      stateCode: a.state_code,
+      postalCode: a.postal_code,
+      country: a.country,
+    },
+  };
+}
+
+export function supplierSnapshot(s: {
+  legalName: string;
+  tradeName: string | null;
+  gstin: string;
+  stateCode: string;
+  addressLine1: string;
+  addressLine2: string | null;
+  city: string;
+  state: string;
+  postalCode: string;
+  country: string;
+  email: string | null;
+  phone: string | null;
+}): SupplierSnapshot {
+  return {
+    legalName: s.legalName,
+    tradeName: s.tradeName,
+    gstin: s.gstin,
+    stateCode: s.stateCode,
+    addressLine1: s.addressLine1,
+    addressLine2: s.addressLine2,
+    city: s.city,
+    state: s.state,
+    postalCode: s.postalCode,
+    country: s.country,
+    email: s.email,
+    phone: s.phone,
+  };
+}
+
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+
+function invoiceData(
+  calc: CalculatedInvoice,
+  alloc: AllocatedNumber,
+  extra: {
+    supplierId: string;
+    integrationId: string | null;
+    eventId: string | null;
+    adminRequestKey: string | null;
+    sourceTransactionId: string | null;
+    issuedAt: Date;
+    paymentStatus: "PAID" | "UNPAID";
+    customer: CustomerSnapshot;
+    supplier: SupplierSnapshot;
+    branding: unknown;
+    payment: PaymentSnapshot | null;
+    createdById: string | null;
+  },
+): Prisma.InvoiceCreateInput {
+  return {
+    series: { connect: { id: alloc.seriesId } },
+    seq: alloc.seq,
+    number: alloc.number,
+    supplier: { connect: { id: extra.supplierId } },
+    ...(extra.integrationId && { integration: { connect: { id: extra.integrationId } } }),
+    eventId: extra.eventId,
+    adminRequestKey: extra.adminRequestKey,
+    sourceTransactionId: extra.sourceTransactionId,
+    invoiceDate: istDateOnly(extra.issuedAt),
+    issuedAt: extra.issuedAt,
+    paymentStatus: extra.paymentStatus,
+    supplyType: calc.supplyType,
+    placeOfSupply: calc.placeOfSupply,
+    taxableValue: calc.taxableValue,
+    cgstAmount: calc.cgstAmount,
+    sgstAmount: calc.sgstAmount,
+    igstAmount: calc.igstAmount,
+    totalAmount: calc.totalAmount,
+    customer: json(extra.customer),
+    supplierSnapshot: json(extra.supplier),
+    brandingSnapshot: json(extra.branding),
+    payment: extra.payment ? json(extra.payment) : undefined,
+    createdById: extra.createdById,
+    lines: { create: calc.lines.map((l) => ({ ...l })) },
+  };
+}
+
+/**
+ * Issues the invoice for an accepted INVOICE_REQUEST event, atomically:
+ * lock event -> idempotency check -> resolve integration, supplier, catalogue -> compute GST
+ * -> lock series & take number (last, to keep the lock short) -> insert invoice + lines
+ * -> complete event -> outbox (PDF, callback) -> audit -> commit.
+ * No network I/O happens inside the transaction.
+ */
+export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, now = new Date()): Promise<ProcessOutcome> {
+  try {
+    return await withTransaction(
+      deps.db,
+      async (tx) => {
+        const event = await lockEvent(tx, eventId);
+        if (!event || event.type !== "INVOICE_REQUEST") return { kind: "ALREADY_DONE" };
+        if (event.status === "COMPLETED" || event.status === "FAILED") return { kind: "ALREADY_DONE" };
+        // Defence in depth: the unique event_id on invoice also prevents a second invoice.
+        const existing = await tx.invoice.findUnique({ where: { eventId }, select: { id: true } });
+        if (existing) return { kind: "ALREADY_DONE" };
+
+        const req: InvoiceRequest = invoiceRequestSchema.parse(event.payload);
+        const integration = await tx.integration.findUniqueOrThrow({
+          where: { id: event.integration_id },
+          include: { supplier: true },
+        });
+        const products = await loadProducts(
+          tx,
+          req.items.map((i) => i.product_code),
+        );
+        const customer = customerSnapshot(req.customer);
+        const calc = calculateInvoice({
+          supplierStateCode: integration.supplier.stateCode,
+          customer: { gstin: customer.gstin, billingAddress: customer.billingAddress },
+          items: req.items,
+          products,
+        });
+        if (req.payment.amount !== undefined && parseMoney(req.payment.amount) !== calc.totalAmount) {
+          throw new AppError("AMOUNT_MISMATCH", "payment.amount does not equal the computed invoice total");
+        }
+
+        const alloc = await allocateNumber(tx, integration.supplierId, "INVOICE", financialYearOf(now), deps.invoicePrefix);
+        const branding = { integrationCode: integration.code, integrationName: integration.name, ...(integration.branding as object) };
+        const invoice = await tx.invoice.create({
+          data: invoiceData(calc, alloc, {
+            supplierId: integration.supplierId,
+            integrationId: integration.id,
+            eventId,
+            adminRequestKey: null,
+            sourceTransactionId: req.source_transaction_id,
+            issuedAt: now,
+            paymentStatus: "PAID",
+            customer,
+            supplier: supplierSnapshot(integration.supplier),
+            branding,
+            payment: {
+              status: "PAID",
+              method: req.payment.method,
+              transactionReference: req.payment.transaction_reference,
+              orderReference: req.payment.order_reference ?? null,
+              paidAt: req.payment.paid_at,
+            },
+            createdById: null,
+          }),
+          select: { id: true, number: true, status: true },
+        });
+
+        await tx.integrationEvent.update({
+          where: { id: eventId },
+          data: { status: "COMPLETED", invoiceId: invoice.id, completedAt: now, errorCode: null, errorMessage: null },
+        });
+        await insertOutbox(tx, "RENDER_PDF", invoice.id);
+        await createCallbackInTx(tx, integration.id, "invoice.generated", {
+          source_transaction_id: req.source_transaction_id,
+          invoice_id: invoice.id,
+          invoice_number: invoice.number,
+          invoice_status: invoice.status,
+          document_status: "PENDING",
+        });
+        await audit(tx, {
+          actorType: "SYSTEM",
+          action: "INVOICE_ISSUED",
+          entityType: "invoice",
+          entityId: invoice.id,
+          details: { number: invoice.number, eventId, integration: integration.code, total: calc.totalAmount.toString() },
+        });
+        return { kind: "ISSUED", documentId: invoice.id, number: invoice.number };
+      },
+      { timeoutMs: 15_000 },
+    );
+  } catch (e) {
+    if (e instanceof z.ZodError) return failEvent(deps.db, eventId, "VALIDATION_FAILED", "Stored payload failed validation");
+    if (isAppError(e) && !e.retryable) return failEvent(deps.db, eventId, e.code, e.message);
+    throw e;
+  }
+}
+
+/** Marks a PROCESSING attempt (separate short transaction, before the issuing transaction). */
+export async function markEventProcessing(db: Db, eventId: string): Promise<void> {
+  await db.integrationEvent.updateMany({
+    where: { id: eventId, status: { in: ["ACCEPTED", "PROCESSING"] } },
+    data: { status: "PROCESSING", attempts: { increment: 1 } },
+  });
+}
+
+/**
+ * Terminal failure. Idempotent: a COMPLETED event is never failed. For invoice requests the
+ * app is told via invoice.failed; it can be replayed from the admin portal after the cause
+ * (e.g. a missing catalogue product) is fixed.
+ */
+export async function failEvent(db: Db, eventId: string, code: string, message: string): Promise<ProcessOutcome> {
+  await withTransaction(db, async (tx) => {
+    const event = await lockEvent(tx, eventId);
+    if (!event || event.status === "COMPLETED" || event.status === "FAILED") return;
+    await tx.integrationEvent.update({
+      where: { id: eventId },
+      data: { status: "FAILED", errorCode: code, errorMessage: message.slice(0, 500) },
+    });
+    if (event.type === "INVOICE_REQUEST") {
+      await createCallbackInTx(tx, event.integration_id, "invoice.failed", {
+        source_transaction_id: event.source_transaction_id,
+        error_code: code,
+      });
+    }
+    await audit(tx, { actorType: "SYSTEM", action: "EVENT_FAILED", entityType: "integration_event", entityId: eventId, details: { code } });
+  });
+  return { kind: "FAILED", code };
+}
+
+// ---------------------------------------------------------------------------
+// Admin-raised invoices on reserved numbers ("Use" in the design record)
+// ---------------------------------------------------------------------------
+
+export const reservedInvoiceSchema = z.strictObject({
+  customer: customerSchema,
+  items: z.array(itemSchema).min(1).max(100),
+  payment: z
+    .strictObject({
+      method: z.string().trim().min(1).max(50),
+      transaction_reference: z.string().trim().min(1).max(100),
+      paid_at: z.iso.datetime({ offset: true }),
+    })
+    .optional(),
+});
+
+/**
+ * Issues an invoice on the next free number of a reservation, for its stated purpose.
+ * Idempotent on the admin request key.
+ */
+export async function issueReservedInvoice(
+  deps: IssuanceDeps,
+  actor: AdminActor,
+  reservationId: string,
+  requestKey: string,
+  input: z.infer<typeof reservedInvoiceSchema>,
+  now = new Date(),
+) {
+  if (!IDEMPOTENCY_KEY_PATTERN.test(requestKey)) throw new AppError("VALIDATION_FAILED", "Idempotency-Key header is required");
+  const prior = await deps.db.invoice.findUnique({ where: { adminRequestKey: requestKey }, select: { id: true, number: true } });
+  if (prior) return { ...prior, replayed: true };
+  try {
+    return await withTransaction(deps.db, async (tx: Tx) => {
+      const { reservedNumber, series } = await takeNextReservedNumber(tx, reservationId, now);
+      const supplier = await tx.supplier.findUniqueOrThrow({ where: { id: series.supplierId } });
+      const products = await loadProducts(
+        tx,
+        input.items.map((i) => i.product_code),
+      );
+      const customer = customerSnapshot(input.customer);
+      const calc = calculateInvoice({
+        supplierStateCode: supplier.stateCode,
+        customer: { gstin: customer.gstin, billingAddress: customer.billingAddress },
+        items: input.items,
+        products,
+      });
+      const alloc: AllocatedNumber = {
+        seriesId: series.id,
+        seq: reservedNumber.seq,
+        number: formatDocumentNumber(series.prefix, series.padWidth, reservedNumber.seq),
+      };
+      const invoice = await tx.invoice.create({
+        data: invoiceData(calc, alloc, {
+          supplierId: supplier.id,
+          integrationId: null,
+          eventId: null,
+          adminRequestKey: requestKey,
+          sourceTransactionId: null,
+          issuedAt: now,
+          paymentStatus: input.payment ? "PAID" : "UNPAID",
+          customer,
+          supplier: supplierSnapshot(supplier),
+          branding: { integrationCode: "ADMIN", integrationName: supplier.tradeName ?? supplier.legalName },
+          payment: input.payment
+            ? {
+                status: "PAID",
+                method: input.payment.method,
+                transactionReference: input.payment.transaction_reference,
+                orderReference: null,
+                paidAt: input.payment.paid_at,
+              }
+            : null,
+          createdById: actor.adminId,
+        }),
+        select: { id: true, number: true },
+      });
+      await markReservedUsed(tx, reservedNumber.id, reservationId, invoice.id, actor.adminId);
+      await insertOutbox(tx, "RENDER_PDF", invoice.id);
+      await adminAudit(tx, actor, "RESERVED_NUMBER_USED", "invoice", invoice.id, { number: invoice.number, reservationId, total: calc.totalAmount });
+      return { ...invoice, replayed: false };
+    });
+  } catch (e) {
+    if (isUniqueViolation(e)) {
+      const again = await deps.db.invoice.findUnique({ where: { adminRequestKey: requestKey }, select: { id: true, number: true } });
+      if (again) return { ...again, replayed: true };
+    }
+    throw e;
+  }
+}
