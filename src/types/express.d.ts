@@ -7,15 +7,9 @@ declare global {
       requestId: string;
       integration?: AuthenticatedIntegration & { status: string };
       admin?: AdminPrincipal;
+      /** Set by requireAdmin from the verified access JWT. */
+      adminAuth?: { familyId: string; tokenId: string };
     }
-  }
-}
-
-declare module "express-session" {
-  interface SessionData {
-    adminId?: string;
-    csrf?: string;
-    createdAt?: number;
   }
 }
 

@@ -478,8 +478,40 @@ model AdminUser {
   lastLoginAt      DateTime?       @map("last_login_at") @db.Timestamptz(3)
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  refreshTokens    AdminRefreshToken[]
 
   @@map("admin_user")
+}
+
+enum AdminTokenRevocationReason {
+  ROTATED
+  LOGOUT
+  REUSE_DETECTED
+  PASSWORD_RESET
+  ACCOUNT_DISABLED
+}
+
+/// One row per issued admin refresh JWT (id = jti). Stores only a SHA-256 hash of the token,
+/// never the JWT. Rows with the same familyId belong to one login; rotation links old -> new.
+model AdminRefreshToken {
+  id            String                      @id @db.Uuid
+  familyId      String                      @map("family_id") @db.Uuid
+  adminUserId   String                      @map("admin_user_id") @db.Uuid
+  tokenHash     String                      @unique @map("token_hash")
+  issuedAt      DateTime                    @map("issued_at") @db.Timestamptz(3)
+  expiresAt     DateTime                    @map("expires_at") @db.Timestamptz(3)
+  revokedAt     DateTime?                   @map("revoked_at") @db.Timestamptz(3)
+  revokedReason AdminTokenRevocationReason? @map("revoked_reason")
+  replacedById  String?                     @unique @map("replaced_by_id") @db.Uuid
+
+  adminUser  AdminUser          @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  replacedBy AdminRefreshToken? @relation("RefreshTokenRotation", fields: [replacedById], references: [id], onDelete: SetNull)
+  replaces   AdminRefreshToken? @relation("RefreshTokenRotation")
+
+  @@index([familyId, revokedAt])
+  @@index([adminUserId, revokedAt])
+  @@index([expiresAt])
+  @@map("admin_refresh_token")
 }
 
 /// Append-only (enforced by trigger).

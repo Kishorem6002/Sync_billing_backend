@@ -1,22 +1,38 @@
 import type { RequestHandler } from "express";
-import { loadActivePrincipal } from "../../modules/auth/auth.service";
-import { csrfTokenMatches, sessionExpired } from "../../modules/auth/session.service";
+import {
+  ACCESS_COOKIE,
+  authenticateAccessToken,
+  csrfTokenFor,
+  csrfTokenMatches,
+  verifyAccessToken,
+  type AdminAuthConfig,
+  type AccessClaims,
+} from "../../modules/auth/token.service";
 import { HEADERS } from "../../shared/config/constants";
 import { AppError } from "../../shared/errors/app.error";
 import type { ApiDeps } from "../../shared/types/deps";
+import { readCookie } from "../../shared/utils/cookies";
 
-/** Session-based admin authentication with an absolute lifetime; the user is re-checked each request. */
-export function requireAdmin(deps: Pick<ApiDeps, "db">): RequestHandler {
+/**
+ * Admin authentication: a valid access JWT in the HttpOnly sb_at cookie, whose admin is still
+ * ACTIVE and whose token family is not revoked. Refresh tokens are never accepted here (separate
+ * key and token_use claim). Every failure is the same generic 401: verification details are
+ * never sent to the client.
+ */
+export function requireAdmin(deps: Pick<ApiDeps, "db">, cfg: AdminAuthConfig): RequestHandler {
   return (req, _res, next) => {
-    const s = req.session;
-    if (!s?.adminId) return next(new AppError("UNAUTHENTICATED", "Login required"));
-    if (sessionExpired(s.createdAt)) {
-      s.destroy(() => next(new AppError("UNAUTHENTICATED", "Session expired")));
-      return;
+    const token = readCookie(req, ACCESS_COOKIE);
+    if (!token) return next(new AppError("UNAUTHENTICATED", "Authentication required"));
+    let claims: AccessClaims;
+    try {
+      claims = verifyAccessToken(cfg, token);
+    } catch {
+      return next(new AppError("UNAUTHENTICATED", "Authentication required"));
     }
-    loadActivePrincipal(deps.db, s.adminId).then((p) => {
-      if (!p) return s.destroy(() => next(new AppError("UNAUTHENTICATED", "Account is disabled")));
-      req.admin = p;
+    authenticateAccessToken(deps.db, claims).then((principal) => {
+      if (!principal) return next(new AppError("UNAUTHENTICATED", "Authentication required"));
+      req.admin = principal;
+      req.adminAuth = { familyId: claims.fam, tokenId: claims.jti };
       next();
     }, next);
   };
@@ -24,18 +40,31 @@ export function requireAdmin(deps: Pick<ApiDeps, "db">): RequestHandler {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/**
- * CSRF: the Origin (when sent) must be the admin portal, and every state-changing request
- * must echo the session's synchronizer token in X-CSRF-Token. Cookies are also SameSite=Strict.
- */
-export function csrfProtection(allowedOrigin: string, opts: { requireToken: boolean }): RequestHandler {
+/** Rejects state-changing requests whose Origin (when sent) is not the admin portal. */
+export function originCheck(allowedOrigin: string): RequestHandler {
   return (req, _res, next) => {
     if (SAFE_METHODS.has(req.method)) return next();
     const origin = req.header("origin");
     if (origin && origin !== allowedOrigin) return next(new AppError("CSRF_INVALID", "Cross-origin request rejected"));
-    if (opts.requireToken && !csrfTokenMatches(req.session?.csrf, req.header(HEADERS.csrf))) {
-      return next(new AppError("CSRF_INVALID", "Missing or invalid CSRF token"));
-    }
     next();
   };
+}
+
+/**
+ * CSRF for authenticated routes: Origin check plus a synchronizer token. The token is
+ * HMAC(server key, token family), returned by login/refresh/me and echoed in X-CSRF-Token on
+ * every state-changing request. Cookies are also SameSite=Strict. Runs after requireAdmin.
+ */
+export function csrfProtection(allowedOrigin: string, cfg: AdminAuthConfig): RequestHandler {
+  const origin = originCheck(allowedOrigin);
+  return (req, res, next) =>
+    origin(req, res, (err?: unknown) => {
+      if (err) return next(err);
+      if (SAFE_METHODS.has(req.method)) return next();
+      const familyId = req.adminAuth?.familyId;
+      if (!familyId || !csrfTokenMatches(csrfTokenFor(cfg, familyId), req.header(HEADERS.csrf))) {
+        return next(new AppError("CSRF_INVALID", "Missing or invalid CSRF token"));
+      }
+      next();
+    });
 }

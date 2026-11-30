@@ -7,7 +7,8 @@ import { ensureInitialAdmin, resetAdminPassword } from "../../src/modules/auth/a
 import { verifyPassword } from "../../src/modules/auth/password.service";
 import { loadEnv } from "../../src/shared/config/env";
 import type { ApiDeps } from "../../src/shared/types/deps";
-import { adminRouteTable, logoutLast } from "../helpers/admin-routes";
+import { setCookies } from "../helpers/admin-auth";
+import { adminRouteTable } from "../helpers/admin-routes";
 import { cipher, hasDb, policy, resetDb, testDb } from "../helpers/db";
 
 const EMAIL = "admin@example.com";
@@ -16,7 +17,7 @@ const NEW_PASSWORD = "brand-new-admin-password-2";
 const SEVEN = "short77"; // 7 characters: below the minimum
 const EIGHT = "exactly8"; // 8 characters: the minimum
 
-describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and CSRF (PostgreSQL)", () => {
+describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (PostgreSQL)", () => {
   const db = hasDb ? testDb() : (undefined as never);
   let deps: ApiDeps;
 
@@ -101,7 +102,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and 
       ]);
       expect(await verifyPassword(NEW_PASSWORD, after.passwordHash)).toBe(true);
       const auditRow = await db.auditLog.findFirstOrThrow({ where: { action: "ADMIN_PASSWORD_RESET" } });
-      expect(JSON.stringify(auditRow)).not.toContain(NEW_PASSWORD);
+      expect(JSON.stringify(auditRow, (_k, v) => (typeof v === "bigint" ? v.toString() : v))).not.toContain(NEW_PASSWORD);
     });
 
     it("does not re-enable a disabled account", async () => {
@@ -147,23 +148,27 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and 
     });
   });
 
-  describe("login, session, CSRF and logout", () => {
+  describe("login, access token, CSRF and logout", () => {
     it("full Thunder Client flow", async () => {
       await seed();
       const agent = request.agent(createApp(deps));
 
-      // 1-2. Login succeeds with user info, CSRF token and an sb_admin cookie (no Origin header, like Thunder Client).
+      // 1-2. Login succeeds with user info and a CSRF token, and sets the sb_at (access) and
+      // sb_rt (refresh) HttpOnly cookies (no Origin header, like Thunder Client).
       const login = await loginReq(agent, PASSWORD);
       expect(login.status).toBe(200);
       expect(login.body.user).toMatchObject({ email: EMAIL, role: "ADMIN", name: "Admin" });
       expect(login.body.user.passwordHash).toBeUndefined();
       expect(login.body.csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
-      const cookie = String(login.headers["set-cookie"]);
-      expect(cookie).toMatch(/^sb_admin=/);
-      expect(cookie).toMatch(/Path=\/api\/admin/);
-      expect(cookie).toMatch(/HttpOnly/i);
-      expect(cookie).toMatch(/SameSite=Strict/i);
-      expect(cookie).not.toMatch(/;\s*Secure/i); // development over http
+      const cookies = setCookies(login.headers);
+      expect(cookies["sb_at"]!.attrs).toMatch(/Path=\/api\/admin(;|$)/);
+      expect(cookies["sb_rt"]!.attrs).toMatch(/Path=\/api\/admin\/auth(;|$)/);
+      for (const c of [cookies["sb_at"]!, cookies["sb_rt"]!]) {
+        expect(c.attrs).toMatch(/HttpOnly/i);
+        expect(c.attrs).toMatch(/SameSite=Strict/i);
+        expect(c.attrs).not.toMatch(/;\s*Secure/i); // development over http
+        expect(JSON.stringify(login.body)).not.toContain(c.value);
+      }
 
       // 3. /me returns the authenticated ADMIN.
       const me = await agent.get("/api/admin/me");
@@ -176,12 +181,12 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and 
       expect((await agent.post("/api/admin/products").set("X-CSRF-Token", "x".repeat(43)).send(product)).status).toBe(403);
       expect((await agent.post("/api/admin/products").set("X-CSRF-Token", login.body.csrfToken).send(product)).status).toBe(201);
 
-      // 6. Logout (needs CSRF) invalidates the session, even if the old cookie is replayed.
+      // 6. Logout (needs CSRF) revokes the token family, even if the old access cookie is replayed.
       expect((await agent.post("/api/admin/auth/logout")).status).toBe(403);
-      const sid = cookie.split(";")[0]!;
+      const oldAccess = `sb_at=${cookies["sb_at"]!.value}`;
       expect((await agent.post("/api/admin/auth/logout").set("X-CSRF-Token", login.body.csrfToken)).status).toBe(204);
       expect((await agent.get("/api/admin/me")).status).toBe(401);
-      expect((await request(createApp(deps)).get("/api/admin/me").set("Cookie", sid)).status).toBe(401);
+      expect((await request(createApp(deps)).get("/api/admin/me").set("Cookie", oldAccess)).status).toBe(401);
     });
 
     it("4. protected endpoints reject unauthenticated requests", async () => {
@@ -242,7 +247,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and 
       expect(u.passwordHash.startsWith("scrypt$131072$8$1$")).toBe(true);
       expect(u.passwordHash).not.toContain(EIGHT);
       const auditRow = await db.auditLog.findFirstOrThrow({ where: { action: "ADMIN_USER_CREATED" } });
-      expect(JSON.stringify(auditRow)).not.toContain(EIGHT);
+      expect(JSON.stringify(auditRow, (_k, v) => (typeof v === "bigint" ? v.toString() : v))).not.toContain(EIGHT);
       const login = await request(createApp(deps))
         .post("/api/admin/auth/login")
         .set("Content-Type", "application/json")
@@ -276,8 +281,8 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, login, session and 
     it("no admin route rejects an ADMIN with 401/403, and every one rejects an anonymous caller with 401", async () => {
       await seed();
       const app = createApp(deps);
-      const routes = adminRouteTable(deps).sort(logoutLast);
-      expect(routes.length).toBeGreaterThanOrEqual(38);
+      const routes = adminRouteTable(deps);
+      expect(routes.length).toBeGreaterThanOrEqual(36);
       for (const r of routes) {
         const anon = await request(app)[r.method](`/api/admin${r.path}`).set("Content-Type", "application/json").send("{}");
         expect(anon.status, `anonymous ${r.method.toUpperCase()} ${r.pattern}`).toBe(401);

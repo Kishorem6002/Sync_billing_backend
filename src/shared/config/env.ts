@@ -15,6 +15,14 @@ const base64Key32 = z.string().refine((v) => {
   }
 }, "must be 32 bytes, base64-encoded");
 
+/** HMAC-SHA256 signing secret: at least 32 random bytes, base64/base64url. No fallback values. */
+const jwtSecret = z.string().refine((v) => {
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(v)) return false;
+  const key = Buffer.from(v, "base64");
+  // Rejects short keys and obviously non-random ones (e.g. one repeated character).
+  return key.length >= 32 && new Set(key).size >= 16;
+}, "must be at least 32 random bytes, base64-encoded");
+
 const schema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -38,7 +46,26 @@ const schema = z
     CORS_ORIGIN: z.string().url(),
 
     INTEGRATION_SECRET_KEY: base64Key32,
-    ADMIN_SESSION_SECRET: z.string().min(32),
+    // Admin portal JWT authentication (access + refresh tokens in HttpOnly cookies).
+    JWT_ACCESS_SECRET: jwtSecret,
+    JWT_REFRESH_SECRET: jwtSecret,
+    /** Seconds. Access tokens live at most 15 minutes. */
+    JWT_ACCESS_TTL: z.coerce.number().int().min(60).max(900).default(900),
+    /** Seconds. Absolute lifetime of a login (refresh-token family); default 7 days. */
+    JWT_REFRESH_TTL: z.coerce
+      .number()
+      .int()
+      .min(3600)
+      .max(30 * 86_400)
+      .default(7 * 86_400),
+    JWT_ISSUER: z.string().trim().min(1).max(200),
+    JWT_AUDIENCE: z.string().trim().min(1).max(200),
+    /** Optional cookie Domain. Unset = host-only cookies (most restrictive; recommended). */
+    ADMIN_AUTH_COOKIE_DOMAIN: z
+      .string()
+      .optional()
+      .transform((v) => v?.trim() || undefined)
+      .refine((v) => v === undefined || /^[a-z0-9.-]+$/i.test(v), "must be a bare domain name"),
 
     KEY_ROTATION_OVERLAP_HOURS: z.coerce
       .number()
@@ -83,6 +110,9 @@ const schema = z
     }
     if (e.APP_ENV === "production" && e.INVOICE_SERIES_PREFIX !== "EFIQ") {
       ctx.addIssue({ code: "custom", path: ["INVOICE_SERIES_PREFIX"], message: "production must use the EFIQ prefix" });
+    }
+    if (Buffer.from(e.JWT_ACCESS_SECRET, "base64").equals(Buffer.from(e.JWT_REFRESH_SECRET, "base64"))) {
+      ctx.addIssue({ code: "custom", path: ["JWT_REFRESH_SECRET"], message: "must differ from JWT_ACCESS_SECRET" });
     }
     if (e.S3_SSE === "aws:kms" && !e.S3_KMS_KEY_ID) {
       ctx.addIssue({ code: "custom", path: ["S3_KMS_KEY_ID"], message: "required when S3_SSE=aws:kms" });

@@ -46,5 +46,3 @@ export const OUTBOX_BATCH_SIZE = 100;
 
 export const ADMIN_LOGIN_MAX_FAILURES = 10;
 export const ADMIN_LOCKOUT_MINUTES = 15;
-export const ADMIN_SESSION_IDLE_MINUTES = 30;
-export const ADMIN_SESSION_ABSOLUTE_HOURS = 8;

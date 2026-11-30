@@ -31,6 +31,7 @@ const TABLES = [
   "integration",
   "product",
   "supplier",
+  "admin_refresh_token",
   "admin_user",
   "audit_log",
 ];

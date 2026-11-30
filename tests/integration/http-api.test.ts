@@ -5,6 +5,7 @@ import { createApp } from "../../src/api/app";
 import { MemoryKeyValueStore } from "../../src/infrastructure/redis/redis";
 import { loadEnv } from "../../src/shared/config/env";
 import type { ApiDeps } from "../../src/shared/types/deps";
+import { setCookies } from "../helpers/admin-auth";
 import { clientSignRequest } from "../helpers/client-signing";
 import { cipher, hasDb, invoiceRequest, policy, resetDb, seedAdmin, seedIntegration, seedProduct, seedSupplier, testDb } from "../helpers/db";
 
@@ -179,13 +180,16 @@ describe.skipIf(!hasDb)("HTTP API (Express + PostgreSQL)", () => {
       return { agent, csrf: res.body.csrfToken as string, user };
     }
 
-    it("logs in with a session cookie that is HttpOnly and SameSite=Strict", async () => {
+    it("logs in with access/refresh cookies that are HttpOnly and SameSite=Strict", async () => {
       const user = await seedAdmin(db);
       const res = await request(createApp(deps)).post("/api/admin/auth/login").set("Origin", origin()).send({ email: user.email, password: user.password });
-      const cookie = String(res.headers["set-cookie"]);
-      expect(cookie).toMatch(/HttpOnly/i);
-      expect(cookie).toMatch(/SameSite=Strict/i);
-      expect(cookie).toMatch(/Path=\/api\/admin/);
+      const cookies = setCookies(res.headers);
+      expect(cookies["sb_at"]!.attrs).toMatch(/Path=\/api\/admin(;|$)/);
+      expect(cookies["sb_rt"]!.attrs).toMatch(/Path=\/api\/admin\/auth(;|$)/);
+      for (const c of Object.values(cookies)) {
+        expect(c.attrs).toMatch(/HttpOnly/i);
+        expect(c.attrs).toMatch(/SameSite=Strict/i);
+      }
     });
 
     it("rejects bad passwords, locks after repeated failures, and audits", async () => {

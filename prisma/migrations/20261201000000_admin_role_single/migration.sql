@@ -7,7 +7,7 @@
 --   * ADMIN rows are cast unchanged; ids, emails, password hashes and status are untouched.
 --   * Historical audit_log entries that mention FINANCE are append-only history and are
 --     deliberately left as they are.
--- Runs inside the migration transaction, so a failure leaves the schema unchanged.
+-- The guard runs before any schema change, so a refusal leaves the type and data untouched.
 
 DO $$
 DECLARE

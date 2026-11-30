@@ -5,7 +5,7 @@ import { callbackBody, callbackHeaders } from "../../src/modules/callbacks/callb
 import { assertCallbackUrl, isAddressAllowed, isPublicAddress } from "../../src/modules/callbacks/callback-url.guard";
 import { postJson } from "../../src/modules/callbacks/callback.service";
 import { hashPassword, verifyPassword } from "../../src/modules/auth/password.service";
-import { csrfTokenMatches } from "../../src/modules/auth/session.service";
+import { csrfTokenMatches } from "../../src/modules/auth/token.service";
 import { SecretCipher } from "../../src/shared/security/encryption";
 import { clientVerifyCallback } from "../helpers/client-signing";
 

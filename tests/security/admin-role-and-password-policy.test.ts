@@ -1,6 +1,6 @@
 import pino from "pino";
 import request from "supertest";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../../src/api/app";
 import { requireRole } from "../../src/api/middleware/authorization.middleware";
 import { MemoryKeyValueStore } from "../../src/infrastructure/redis/redis";
@@ -17,7 +17,9 @@ import { hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword 
 import { SecretCipher } from "../../src/shared/security/encryption";
 import { loadEnv } from "../../src/shared/config/env";
 import type { ApiDeps } from "../../src/shared/types/deps";
-import { adminRouteTable, logoutLast } from "../helpers/admin-routes";
+import { csrfTokenFor } from "../../src/modules/auth/token.service";
+import { authConfig, cookieHeader, mintAccess } from "../helpers/admin-auth";
+import { adminRouteTable } from "../helpers/admin-routes";
 
 /** No database: these run in `npm run test:unit`. */
 
@@ -97,36 +99,24 @@ describe("single administrative role: ADMIN", () => {
 });
 
 /**
- * Router-level checks with an in-memory session store and a stubbed admin_user lookup, so they
- * need no PostgreSQL. The real-database equivalents live in tests/integration/admin-auth.test.ts.
+ * Router-level checks with a stubbed admin lookup and refresh-token table, so they need no
+ * PostgreSQL. The real-database equivalents live in tests/integration/admin-auth.test.ts.
  */
 describe("admin router: every route requires an authenticated ADMIN", () => {
-  const PASSWORD = "router-test-password";
-  let passwordHash: string;
-  beforeAll(async () => {
-    passwordHash = await hashPassword(PASSWORD);
-  });
+  const ADMIN_ID = "00000000-0000-4000-8000-0000000000aa";
+  const FAMILY = "00000000-0000-4000-8000-0000000000fa";
 
-  function appWith(role: string) {
-    const user = {
-      id: "00000000-0000-4000-8000-0000000000aa",
-      email: "admin@example.com",
-      name: "Admin",
-      role,
-      status: "ACTIVE",
-      passwordHash,
-      failedLoginCount: 0,
-      lockedUntil: null,
-    };
-    // Only the auth path is stubbed. Any other database call returns a rejected promise (like a real
-    // client whose query fails), so handlers past the role gate answer 500, never 401/403.
+  function appWith() {
+    const user = { id: ADMIN_ID, email: "admin@example.com", name: "Admin", role: "ADMIN", status: "ACTIVE" };
+    // Only authentication is stubbed. Any other database call returns a rejected promise (like a
+    // real client whose query fails), so handlers past the role gate answer 500, never 401/403.
     const unavailable = async () => {
       throw new Error("database not available in this test");
     };
     const anyModel = new Proxy({}, { get: (_t, p) => (p === "then" ? undefined : unavailable) });
     const stubbed: Record<string | symbol, unknown> = {
-      adminUser: { findUnique: vi.fn(async () => user), update: vi.fn(async () => user) },
-      auditLog: { create: vi.fn(async () => ({})) },
+      adminUser: { findUnique: vi.fn(async () => user) },
+      adminRefreshToken: { findFirst: vi.fn(async () => ({ id: "row" })) },
     };
     const db = new Proxy(stubbed, {
       get: (t, p) => (p in t ? t[p] : p === "then" ? undefined : String(p).startsWith("$") ? unavailable : anyModel),
@@ -140,57 +130,43 @@ describe("admin router: every route requires an authenticated ADMIN", () => {
       storage: { putPdfOnce: vi.fn(), presignedGetUrl: vi.fn() },
       callbackPolicy: { privateHostSuffixes: [".railway.internal"] },
     };
-    return { app: createApp(deps), deps };
+    const cfg = authConfig(deps.env);
+    return { app: createApp(deps), deps, cookie: cookieHeader({ sb_at: mintAccess(cfg, ADMIN_ID, FAMILY) }), csrf: csrfTokenFor(cfg, FAMILY) };
   }
 
-  async function login(role: string) {
-    const { app, deps } = appWith(role);
-    const agent = request.agent(app);
-    const res = await agent
-      .post("/api/admin/auth/login")
-      .set("Content-Type", "application/json")
-      .send(JSON.stringify({ email: "admin@example.com", password: PASSWORD }));
-    expect(res.status).toBe(200);
-    return { agent, csrf: res.body.csrfToken as string, routes: adminRouteTable(deps).sort(logoutLast) };
-  }
-
-  it("discovers all admin routes from the router", () => {
-    const routes = adminRouteTable(appWith("ADMIN").deps);
-    expect(routes.length).toBeGreaterThanOrEqual(38);
+  it("discovers all access-protected admin routes from the router", () => {
+    const routes = adminRouteTable(appWith().deps);
+    expect(routes.length).toBeGreaterThanOrEqual(36);
     expect(routes.map((r) => r.pattern)).toEqual(
       expect.arrayContaining(["/me", "/users", "/integrations/:id/keys/rotate", "/reservations/:id/void", "/audit"]),
     );
   });
 
   it("unauthenticated requests get 401 on every admin route", async () => {
-    const { app, deps } = appWith("ADMIN");
+    const { app, deps } = appWith();
     for (const r of adminRouteTable(deps)) {
       const res = await request(app)[r.method](`/api/admin${r.path}`).set("Content-Type", "application/json").send("{}");
       expect(res.status, `${r.method.toUpperCase()} ${r.pattern}`).toBe(401);
     }
   });
 
-  it("an ADMIN session is never rejected by authorization on any admin route", async () => {
-    const { agent, csrf, routes } = await login("ADMIN");
-    for (const r of routes) {
-      const res = await agent[r.method](`/api/admin${r.path}`).set("X-CSRF-Token", csrf).set("Content-Type", "application/json").send("{}");
+  it("an ADMIN access token is never rejected by authentication or authorization on any admin route", async () => {
+    const { app, deps, cookie, csrf } = appWith();
+    for (const r of adminRouteTable(deps)) {
+      const res = await request(app)
+        [r.method](`/api/admin${r.path}`)
+        .set("Cookie", cookie)
+        .set("X-CSRF-Token", csrf)
+        .set("Content-Type", "application/json")
+        .send("{}");
       expect([401, 403], `${r.method.toUpperCase()} ${r.pattern} -> ${res.status} ${JSON.stringify(res.body)}`).not.toContain(res.status);
     }
   });
 
-  it("a FINANCE principal (e.g. a legacy row) is forbidden on every admin route", async () => {
-    const { agent, csrf, routes } = await login("FINANCE");
-    for (const r of routes) {
-      const res = await agent[r.method](`/api/admin${r.path}`).set("X-CSRF-Token", csrf).set("Content-Type", "application/json").send("{}");
-      expect(res.status, `${r.method.toUpperCase()} ${r.pattern}`).toBe(403);
-      expect(res.body.error.code).toBe("FORBIDDEN");
-    }
-  });
-
   it("CSRF is still enforced for an ADMIN on state-changing routes", async () => {
-    const { agent, routes } = await login("ADMIN");
-    for (const r of routes.filter((x) => x.method !== "get")) {
-      const res = await agent[r.method](`/api/admin${r.path}`).set("Content-Type", "application/json").send("{}");
+    const { app, deps, cookie } = appWith();
+    for (const r of adminRouteTable(deps).filter((x) => x.method !== "get")) {
+      const res = await request(app)[r.method](`/api/admin${r.path}`).set("Cookie", cookie).set("Content-Type", "application/json").send("{}");
       expect(res.status, `${r.method.toUpperCase()} ${r.pattern}`).toBe(403);
       expect(res.body.error.code).toBe("CSRF_INVALID");
     }

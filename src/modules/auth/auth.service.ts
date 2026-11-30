@@ -4,6 +4,7 @@ import { isUniqueViolation, withTransaction } from "../../infrastructure/databas
 import { ADMIN_LOCKOUT_MINUTES, ADMIN_LOGIN_MAX_FAILURES } from "../../shared/config/constants";
 import { AppError } from "../../shared/errors/app.error";
 import { adminAudit, audit, type AdminActor } from "../audit/audit.service";
+import { revokeAllForAdmin } from "./refresh-token.repository";
 import { dummyPasswordHash, hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword } from "./password.service";
 
 /** The only administrative role. Integrations (API key + HMAC) and end-customers are not admin users. */
@@ -157,7 +158,8 @@ export const resetPasswordSchema = adminPasswordSchema;
 /**
  * Operator-only password reset (CLI; there is deliberately no HTTP endpoint). Changes only
  * the password hash and the failed-login/lockout fields; role and status are untouched.
- * Existing sessions are not revoked (sessions are not indexed by user).
+ * Revokes every refresh-token family of the account in the same transaction, which also ends
+ * every outstanding access token (they are checked against their family on each request).
  */
 export async function resetAdminPassword(db: Db, email: string, password: string): Promise<void> {
   const passwordHash = await hashPassword(assertAdminPassword(password));
@@ -165,7 +167,14 @@ export async function resetAdminPassword(db: Db, email: string, password: string
     const user = await tx.adminUser.findUnique({ where: { email: email.toLowerCase() }, select: { id: true } });
     if (!user) throw new AppError("NOT_FOUND", `Admin account ${email} was not found`);
     await tx.adminUser.update({ where: { id: user.id }, data: { passwordHash, failedLoginCount: 0, lockedUntil: null } });
-    await audit(tx, { actorType: "SYSTEM", action: "ADMIN_PASSWORD_RESET", entityType: "admin_user", entityId: user.id, details: { method: "cli" } });
+    const revokedTokens = await revokeAllForAdmin(tx, user.id, "PASSWORD_RESET");
+    await audit(tx, {
+      actorType: "SYSTEM",
+      action: "ADMIN_PASSWORD_RESET",
+      entityType: "admin_user",
+      entityId: user.id,
+      details: { method: "cli", revokedTokens },
+    });
   });
 }
 
@@ -174,6 +183,7 @@ export async function setAdminStatus(db: Db, actor: AdminActor, id: string, stat
   return withTransaction(db, async (tx) => {
     const res = await tx.adminUser.updateMany({ where: { id }, data: { status } });
     if (res.count === 0) throw new AppError("NOT_FOUND", "Admin user not found");
+    if (status === "DISABLED") await revokeAllForAdmin(tx, id, "ACCOUNT_DISABLED");
     await adminAudit(tx, actor, status === "ACTIVE" ? "ADMIN_USER_ENABLED" : "ADMIN_USER_DISABLED", "admin_user", id);
   });
 }

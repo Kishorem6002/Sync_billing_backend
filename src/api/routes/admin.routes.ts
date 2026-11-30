@@ -1,18 +1,22 @@
 import cors from "cors";
-import express, { Router, type RequestHandler } from "express";
+import express, { Router } from "express";
 import { adminHandlers } from "../../modules/admin/admin.controller";
 import { authHandlers } from "../../modules/auth/auth.controller";
-import { sessionMiddleware } from "../../modules/auth/session.service";
+import { adminAuthConfig } from "../../modules/auth/token.service";
 import { adminIntegrationHandlers } from "../../modules/integrations/integration.controller";
 import { ADMIN_BODY_LIMIT } from "../../shared/config/constants";
 import type { ApiDeps } from "../../shared/types/deps";
-import { csrfProtection, requireAdmin } from "../middleware/authentication.middleware";
+import { csrfProtection, originCheck, requireAdmin } from "../middleware/authentication.middleware";
 import { requireRole } from "../middleware/authorization.middleware";
 import { clientIp, rateLimit } from "../middleware/rate-limit.middleware";
 
-/** /api/admin: CORS (portal only) -> JSON -> session -> rate limit -> auth -> CSRF -> ADMIN role. */
-export function adminRoutes(deps: ApiDeps, opts: { sessionMiddleware?: RequestHandler } = {}): Router {
+/**
+ * /api/admin: CORS (portal only) -> JSON -> rate limit -> [public auth routes] ->
+ * access JWT -> CSRF -> ADMIN role -> everything else.
+ */
+export function adminRoutes(deps: ApiDeps): Router {
   const r = Router();
+  const cfg = adminAuthConfig(deps.env);
   r.use(
     cors({
       origin: deps.env.CORS_ORIGIN,
@@ -23,22 +27,24 @@ export function adminRoutes(deps: ApiDeps, opts: { sessionMiddleware?: RequestHa
     }),
   );
   r.use(express.json({ limit: ADMIN_BODY_LIMIT, strict: true }));
-  r.use(opts.sessionMiddleware ?? sessionMiddleware({ kv: deps.kv, secret: deps.env.ADMIN_SESSION_SECRET, secureCookies: deps.env.NODE_ENV === "production" }));
   r.use(rateLimit(deps.kv, { bucket: "adm", windowSeconds: 60, limit: () => 300, subject: clientIp }));
 
-  const auth = authHandlers(deps);
+  const auth = authHandlers(deps, cfg);
   const loginLimiter = rateLimit(deps.kv, { bucket: "login", windowSeconds: 300, limit: () => 20, subject: clientIp });
-  // Login has no session yet: protected by the Origin check, SameSite=Strict and the limiter.
-  r.post("/auth/login", loginLimiter, csrfProtection(deps.env.CORS_ORIGIN, { requireToken: false }), auth.login);
+  const refreshLimiter = rateLimit(deps.kv, { bucket: "refresh", windowSeconds: 300, limit: () => 60, subject: clientIp });
+  const origin = originCheck(deps.env.CORS_ORIGIN);
+  // No access token is required here. Login and refresh are protected by the Origin check,
+  // SameSite=Strict cookies and rate limits. Logout requires the family's CSRF token whenever it
+  // finds a session to revoke. Refresh is never accepted as access authentication.
+  r.post("/auth/login", loginLimiter, origin, auth.login);
+  r.post("/auth/refresh", refreshLimiter, origin, auth.refresh);
+  r.post("/auth/logout", origin, auth.logout);
 
-  r.use(requireAdmin(deps));
-  r.use(csrfProtection(deps.env.CORS_ORIGIN, { requireToken: true }));
-
-  // Single administrative role: every route below (including /me and logout) requires ADMIN.
-  // Applied once at router level so no admin route can be added without the role check.
+  r.use(requireAdmin(deps, cfg));
+  r.use(csrfProtection(deps.env.CORS_ORIGIN, cfg));
+  // Single administrative role: every route below requires ADMIN (router-level, fail-closed).
   r.use(requireRole("ADMIN"));
 
-  r.post("/auth/logout", auth.logout);
   r.get("/me", auth.me);
 
   const i = adminIntegrationHandlers(deps);

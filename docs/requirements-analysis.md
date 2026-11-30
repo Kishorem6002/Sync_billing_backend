@@ -49,7 +49,7 @@ Abbreviations below: **D** = `index.html`, **G** = `app-integration.html`, **I**
 | REQ-RES-04 | The allocator skips reserved ranges. When an app reaches 00043 it gets 00046. | D |
 | REQ-RES-05 | Each reserved number ends as USED (an invoice was issued for that purpose) or VOIDED (closed with a note). It never returns to the apps. | D |
 | REQ-RES-06 | The admin portal supports Reserve, Use (issue on the next free reserved number), Void and Register (every number, in order, with where it went). | D |
-| REQ-RES-07 | Only the admin and finance roles may reserve, use or void. Every action is audit-logged. | D |
+| REQ-RES-07 | Only the admin and finance roles may reserve, use or void. Every action is audit-logged. **Superseded (2026-11-30):** only the single `ADMIN` role exists; ADMIN may reserve, use or void. | D |
 | REQ-RES-08 | Reservations end with the financial year. | D |
 | REQ-RES-09 | Voided numbers are reported as cancelled in the GST return. Reserved numbers should be used within days. | D (operational) |
 
@@ -129,9 +129,9 @@ Abbreviations below: **D** = `index.html`, **G** = `app-integration.html`, **I**
 | ID | Requirement | Src |
 |---|---|---|
 | REQ-ADM-01 | Admin routes live under `/api/admin/*`, public only, at `billing.efiqone.com`. | I |
-| REQ-ADM-02 | Login is email + password with a session cookie. `ADMIN_SESSION_SECRET` signs sessions. CORS is limited to `https://billing-admin.efiqone.com`. | I |
+| REQ-ADM-02 | Login is email + password with a session cookie. `ADMIN_SESSION_SECRET` signs sessions. CORS is limited to `https://billing-admin.efiqone.com`. **Superseded (2026-11-30, ADR-33):** login issues an access JWT and a rotating refresh JWT in HttpOnly cookies, signed with `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET`. There is no session cookie and no `ADMIN_SESSION_SECRET`. The CORS limit is unchanged. | I |
 | REQ-ADM-03 | Portal screens: integrations, series, reservations, invoices (including raising invoices for reserved purposes and cancelling with credit notes), the register, and replays. | D, I |
-| REQ-ADM-04 | Roles named: admin, finance. | D |
+| REQ-ADM-04 | Roles named: admin, finance. **Superseded (2026-11-30):** one administrative role, `ADMIN`, with full access; there is no FINANCE role. | D |
 | REQ-ADM-05 | `audit_log` is append-only and records who reserved, used, voided or cancelled what. | D |
 | REQ-ADM-06 | Daily Razorpay settlement report reconciled against issued invoices in the portal. | D (see B-10) |
 
@@ -145,7 +145,7 @@ Abbreviations below: **D** = `index.html`, **G** = `app-integration.html`, **I**
 | REQ-INF-04 | Route exposure: `/api/v1/integrations/*` private only; `/api/admin/*` public only; `/health` both. Enforced by the Host header (`billing.efiqone.com` serves only admin + health). | I |
 | REQ-INF-05 | The private address is `http://sync-billing-api.railway.internal:8080`. There is no TCP proxy for the DB or Redis in production. | I |
 | REQ-INF-06 | Redis runs with `noeviction` and AOF on, and holds BullMQ, nonces and rate limits. | I |
-| REQ-INF-07 | Env vars: `NODE_ENV, PORT=8080, DATABASE_URL, REDIS_URL, INVOICE_SERIES_PREFIX, PUBLIC_HOST, CORS_ORIGIN, INTEGRATION_SECRET_KEY, ADMIN_SESSION_SECRET, AWS_REGION=ap-south-1, S3_INVOICES_BUCKET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, SENTRY_DSN`. | I |
+| REQ-INF-07 | Env vars: `NODE_ENV, PORT=8080, DATABASE_URL, REDIS_URL, INVOICE_SERIES_PREFIX, PUBLIC_HOST, CORS_ORIGIN, INTEGRATION_SECRET_KEY, ADMIN_SESSION_SECRET, AWS_REGION=ap-south-1, S3_INVOICES_BUCKET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, SENTRY_DSN`. **Amended (2026-11-30, ADR-33):** `ADMIN_SESSION_SECRET` is replaced by `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` (required), `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL` and `ADMIN_AUTH_COOKIE_DOMAIN` (optional). | I |
 | REQ-INF-08 | Production and staging are fully isolated (DB, Redis, vars, domain, series, keys, bucket). Production deploys from `main`, staging from `develop`. | I |
 | REQ-INF-09 | CI runs on each PR: lint, type check, unit tests and a numbering concurrency test against throwaway Postgres. | I |
 | REQ-INF-10 | Migrations are additive (rollback = redeploy the previous version). The worker updates after the API. | I |

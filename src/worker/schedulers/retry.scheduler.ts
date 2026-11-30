@@ -1,6 +1,7 @@
 import type { Db } from "../../infrastructure/database/prisma";
 import type { Logger } from "../../infrastructure/monitoring/logger";
 import { captureError } from "../../infrastructure/monitoring/sentry";
+import { purgeExpiredRefreshTokens } from "../../modules/auth/refresh-token.repository";
 import { voidExpiredReservations } from "../../modules/invoice-series/reservation.service";
 import { outboxLagSeconds } from "../../modules/outbox/outbox.repository";
 import { requeue } from "../../modules/outbox/outbox.service";
@@ -57,6 +58,8 @@ export function startRetryScheduler(deps: { db: Db; logger: Logger }, intervalMs
       lastReservationSweep = Date.now();
       const voided = await voidExpiredReservations(deps.db);
       if (voided) deps.logger.warn({ voided }, "auto-voided reserved numbers of a closed financial year");
+      const purged = await purgeExpiredRefreshTokens(deps.db);
+      if (purged) deps.logger.info({ purged }, "purged expired admin refresh tokens");
     }
   };
   const timer = setInterval(() => {

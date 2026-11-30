@@ -1,13 +1,13 @@
-import { Router, type RequestHandler } from "express";
+import { Router } from "express";
 import type { ApiDeps } from "../../shared/types/deps";
 import { adminRoutes } from "./admin.routes";
 import { healthRoutes } from "./health.routes";
 import { integrationRoutes } from "./integration.routes";
 
-export function routes(deps: ApiDeps, opts: { sessionMiddleware?: RequestHandler } = {}): Router {
+export function routes(deps: ApiDeps): Router {
   const r = Router();
   r.use(healthRoutes(deps));
   r.use("/api/v1/integrations", integrationRoutes(deps));
-  r.use("/api/admin", adminRoutes(deps, opts));
+  r.use("/api/admin", adminRoutes(deps));
   return r;
 }

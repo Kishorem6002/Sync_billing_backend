@@ -26,7 +26,7 @@ Date: 2026-11-30. **Verdict: NOT READY FOR PRODUCTION.** The code is complete en
 - **Request signing.** Requests are signed with HMAC over the raw request bytes and compared with `timingSafeEqual`.
 - **Replay protection.** There is a ±5 minute timestamp window and a nonce stored in Redis. If Redis is down, requests fail closed with a 503.
 - **Secrets at rest.** Stored secrets are AES-256-GCM encrypted.
-- **Admin access.** Passwords use scrypt. Session cookies are HttpOnly and SameSite=Strict. CSRF is checked with a synchronizer token plus an Origin check. Accounts lock after repeated failures. Roles are enforced.
+- **Admin access.** Passwords use scrypt. Authentication uses a 15-minute access JWT and a rotating refresh JWT (separate HS256 secrets) in HttpOnly, SameSite=Strict cookies. Refresh tokens are stored only as hashes, and reuse revokes the family (ADR-33). CSRF is checked with a family-bound token plus an Origin check. Accounts lock after repeated failures. A single `ADMIN` role is enforced on every admin route (router-level gate); admin passwords must be 8 to 256 characters.
 - **Host routing.** Routing uses the raw `Host` header and ignores `X-Forwarded-Host`.
 - **Callback SSRF guard.** Only registered URLs are called. HTTPS is required, except for `*.railway.internal`. DNS is checked at connect time and redirects are not followed.
 - **PDF rendering.** The PDF renderer runs with JavaScript and network access turned off, and all template values are HTML-escaped.

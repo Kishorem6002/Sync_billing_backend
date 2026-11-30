@@ -271,7 +271,7 @@ This requirement row exists because ADR-20 adds a rule that the source documents
 | REQ-RES-04 | PARTIALLY IMPLEMENTED | Skips every reservation whatever its state (C-05 handling) | D | ADR-17 (PROPOSED), B-06 |
 | REQ-RES-05 | BLOCKED | `reserved_number` moves RESERVED → USED or VOIDED, once; partial void | D | B-06 |
 | REQ-RES-06 | BLOCKED | Reserve, Use, Void and Register APIs. "Use" issues a GST invoice. The portal UI is not in this repo | D | B-04, B-06, B-07 |
-| REQ-RES-07 | IMPLEMENTED | Roles + `adminAudit` | D | — |
+| REQ-RES-07 | IMPLEMENTED | `ADMIN` role gate + `adminAudit` | D | — |
 | REQ-RES-08 | BLOCKED | Auto-void at FY end (`voidExpiredReservations`) | D | B-06 |
 | REQ-RES-09 | BLOCKED | The register shows VOIDED. There is no GSTR-1 document-summary export | D | B-06 |
 
@@ -362,9 +362,9 @@ This requirement row exists because ADR-20 adds a rule that the source documents
 | ID | Status | Where | Verification | Depends on |
 |---|---|---|---|---|
 | REQ-ADM-01 | IMPLEMENTED | Host routing (the public host serves admin routes, as infra I says) | D | — |
-| REQ-ADM-02 | IMPLEMENTED | scrypt, Redis sessions, CORS, CSRF + Origin check, lockout | U, D | — |
+| REQ-ADM-02 | IMPLEMENTED (amended) | scrypt, access/refresh JWTs in HttpOnly cookies with refresh rotation and reuse detection (ADR-33), CORS, CSRF + Origin check, lockout | U, D | — |
 | REQ-ADM-03 | PARTIALLY IMPLEMENTED | Backend endpoints exist. The portal UI is not in this repo. The invoice and cancel screens depend on blocked rows | D | B-04, B-05, B-06 |
-| REQ-ADM-04 | IMPLEMENTED | ADMIN and FINANCE roles | D | — |
+| REQ-ADM-04 | IMPLEMENTED (amended) | Single `ADMIN` role with full access; FINANCE removed (migration `20261201000000_admin_role_single`) | D | — |
 | REQ-ADM-05 | IMPLEMENTED | Append-only `audit_log` | D | — |
 | REQ-ADM-06 | DEFERRED | Excluded from the initial release | — | B-10 |
 
@@ -404,7 +404,7 @@ This requirement row exists because ADR-20 adds a rule that the source documents
 | X-04 | The start command is `dist/server.js` in REQ-INF-02 (I), `dist/api/server.js` in ADR-13, and `dist/src/api/server.js` in the code and the ADR-13 change. | requirements C-01, ADR-13 | There are three different values. The ADR-13 body text is stale. |
 | X-05 | REQ-API-06 (G) defines the request fields. The code adds an optional `payment.amount` (B-08) and a new endpoint, `POST /credit-notes` (B-05). Neither appears in G or in the requirements analysis. | requirements §API, ADR-26/30 | The API contract was extended without approval. The shared client and app guide do not cover it. |
 | X-06 | ADR-18 names the table `reservation_number`; the schema uses `reserved_number`. | ADR-18 | Naming only. |
-| X-07 | ADR-15 (PROPOSED) specifies `connect-redis`; the code uses `KvSessionStore`. | ADR-15 | It is recorded in the ADR change table but has not been approved. |
+| X-07 | ADR-15 (PROPOSED) specifies `connect-redis`; the code used `KvSessionStore`. | ADR-15, ADR-33 | **Resolved by removal:** admin sessions were replaced by JWT authentication (ADR-33). The infra reference doc still describes a session cookie and `ADMIN_SESSION_SECRET`. |
 | X-08 | Infra (I) puts integration routes and callbacks on the private network. Railway does not route the private network across projects or environments, so this is possible only if all apps share Sync Billing's project and environment. No source document says they do. | C-02, B-01/B-02 | New finding. It needs infrastructure confirmation. |
 | X-09 | The previous matrix version (same day) marked rows "IMPLEMENTED (ASSUMED B-0x)". | this document, earlier version | Corrected here by the gating rule. |
 | X-10 | REQ-CN-02 (D) has refunds coming from Razorpay `refund.processed`. Deferred-items §13 says Razorpay webhooks are handled in the apps. The code assumes apps forward refunds. | requirements §CN, §13 | This is consistent only under the B-05 assumption. |

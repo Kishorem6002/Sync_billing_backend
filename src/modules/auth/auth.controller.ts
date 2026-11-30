@@ -1,42 +1,79 @@
 import type { RequestHandler } from "express";
 import { parseBody, uuidParam } from "../../api/middleware/validation.middleware";
+import { HEADERS } from "../../shared/config/constants";
 import { AppError } from "../../shared/errors/app.error";
 import type { ApiDeps } from "../../shared/types/deps";
 import { adminStatusSchema } from "../admin/admin.validation";
+import { audit } from "../audit/audit.service";
 import { actorOf } from "../integrations/integration.controller";
-import { createAdminSchema, createAdminUser, listAdminUsers, login, loginSchema, setAdminStatus } from "./auth.service";
-import { newCsrfToken } from "./session.service";
+import { ADMIN_ROLE, createAdminSchema, createAdminUser, listAdminUsers, login, loginSchema, setAdminStatus } from "./auth.service";
+import { revokeFamily } from "./refresh-token.repository";
+import {
+  clearAuthCookies,
+  csrfTokenFor,
+  csrfTokenMatches,
+  familyForLogout,
+  issueTokensForLogin,
+  REFRESH_COOKIE,
+  rotateRefreshToken,
+  sessionInfo,
+  setAuthCookies,
+  type AdminAuthConfig,
+} from "./token.service";
+import { readCookie } from "../../shared/utils/cookies";
 
-const regenerate = (req: Parameters<RequestHandler>[0]) =>
-  new Promise<void>((resolve, reject) =>
-    req.session.regenerate((err) => (err ? reject(new AppError("DEPENDENCY_UNAVAILABLE", "Session store unavailable")) : resolve())),
-  );
-const save = (req: Parameters<RequestHandler>[0]) =>
-  new Promise<void>((resolve, reject) =>
-    req.session.save((err) => (err ? reject(new AppError("DEPENDENCY_UNAVAILABLE", "Session store unavailable")) : resolve())),
-  );
-
-export const authHandlers = (deps: ApiDeps) => ({
-  /** Issues a fresh session (prevents fixation) and returns the CSRF token for later requests. */
+/** Tokens travel only in HttpOnly cookies; JSON bodies carry the user and non-secret metadata. */
+export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
+  /** Verifies credentials (with lockout), starts a new token family and sets both cookies. */
   login: (async (req, res) => {
     const principal = await login(deps.db, parseBody(req, loginSchema), { ip: req.ip, requestId: req.requestId });
-    await regenerate(req);
-    req.session.adminId = principal.id;
-    req.session.createdAt = Date.now();
-    req.session.csrf = newCsrfToken();
-    await save(req);
-    res.json({ user: principal, csrfToken: req.session.csrf });
+    if (principal.role !== ADMIN_ROLE) throw new AppError("FORBIDDEN", "Insufficient role");
+    const tokens = await issueTokensForLogin(deps.db, cfg, principal.id);
+    setAuthCookies(res, cfg, tokens);
+    res.json({ user: principal, ...sessionInfo(cfg, tokens) });
   }) as RequestHandler,
 
-  logout: ((req, res) => {
-    req.session.destroy(() => {
-      res.clearCookie("sb_admin", { path: "/api/admin" });
-      res.status(204).end();
-    });
+  /** Rotates the refresh token and issues a new access token. Not an access-authenticated route. */
+  refresh: (async (req, res) => {
+    const presented = readCookie(req, REFRESH_COOKIE);
+    try {
+      if (!presented) throw new AppError("UNAUTHENTICATED", "Authentication required");
+      const tokens = await rotateRefreshToken(deps.db, cfg, presented, { ip: req.ip, requestId: req.requestId });
+      setAuthCookies(res, cfg, tokens);
+      res.json({ user: tokens.principal, ...sessionInfo(cfg, tokens) });
+    } catch (e) {
+      clearAuthCookies(res, cfg);
+      throw e;
+    }
+  }) as RequestHandler,
+
+  /**
+   * Revokes the current token family and clears both cookies. Idempotent: with no valid token
+   * there is nothing to revoke, so it just clears cookies. When a family is identified the CSRF
+   * token for that family is required.
+   */
+  logout: (async (req, res) => {
+    const fam = familyForLogout(cfg, req);
+    if (fam) {
+      if (!csrfTokenMatches(csrfTokenFor(cfg, fam.familyId), req.header(HEADERS.csrf))) throw new AppError("CSRF_INVALID", "Missing or invalid CSRF token");
+      const revoked = await revokeFamily(deps.db, fam.familyId, "LOGOUT");
+      await audit(deps.db, {
+        actorType: "ADMIN",
+        actorId: fam.adminId,
+        action: "LOGOUT",
+        entityType: "admin_user",
+        entityId: fam.adminId,
+        details: { revokedTokens: revoked },
+        ip: req.ip,
+        requestId: req.requestId,
+      });
+    }
+    clearAuthCookies(res, cfg);
+    res.status(204).end();
   }) as RequestHandler,
 
   me: ((req, res) => {
-    res.json({ user: req.admin, csrfToken: req.session.csrf });
+    res.json({ user: req.admin, csrfToken: csrfTokenFor(cfg, req.adminAuth!.familyId) });
   }) as RequestHandler,
 
   listUsers: (async (_req, res) => {

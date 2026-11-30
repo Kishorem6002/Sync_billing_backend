@@ -14,10 +14,12 @@ interface RouterLayer {
   route?: { path: string; methods: Record<string, boolean> };
 }
 
+/** Reachable without an access token by design; covered by their own tests. */
+export const PUBLIC_AUTH_ROUTES = ["/auth/login", "/auth/refresh", "/auth/logout"];
+
 /**
- * Every route actually registered on the admin router (read from the Express router stack, so a
- * newly added route is covered automatically). Login is excluded: it is the only route that is
- * reachable without a session by design.
+ * Every access-token-protected route registered on the admin router (read from the Express
+ * router stack, so a newly added route is covered automatically).
  */
 export function adminRouteTable(deps: ApiDeps): AdminRoute[] {
   const router = adminRoutes(deps) as unknown as { stack: RouterLayer[] };
@@ -33,8 +35,5 @@ export function adminRouteTable(deps: ApiDeps): AdminRoute[] {
       });
     }
   }
-  return out.filter((r) => r.pattern !== "/auth/login");
+  return out.filter((r) => !PUBLIC_AUTH_ROUTES.includes(r.pattern));
 }
-
-/** Logout ends the session, so callers run it last. */
-export const logoutLast = (a: AdminRoute, b: AdminRoute) => Number(a.pattern === "/auth/logout") - Number(b.pattern === "/auth/logout");
