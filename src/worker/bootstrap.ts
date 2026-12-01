@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { createS3Client } from "../infrastructure/aws/s3.client";
 import { createPrisma, type Db } from "../infrastructure/database/prisma";
 import { createLogger, type Logger } from "../infrastructure/monitoring/logger";
 import { initSentry } from "../infrastructure/monitoring/sentry";
@@ -10,8 +9,8 @@ import { createRedis, RedisKeyValueStore, type KeyValueStore } from "../infrastr
 import type { Redis } from "ioredis";
 import type { CallbackUrlPolicy } from "../modules/callbacks/callback-url.guard";
 import type { IssuanceDeps } from "../modules/invoices/invoice.service";
-import { PuppeteerPdfRenderer, type PdfRenderer } from "../modules/pdf/pdf-renderer.service";
-import { S3DocumentStorage } from "../modules/storage/s3.service";
+import { PuppeteerPdfRenderer, StubPdfRenderer, type PdfRenderer } from "../modules/pdf/pdf-renderer.service";
+import { createDocumentStorage } from "../modules/storage/storage.factory";
 import type { DocumentStorage } from "../modules/storage/storage.types";
 import { loadEnv, type Env } from "../shared/config/env";
 import { SecretCipher } from "../shared/security/encryption";
@@ -54,8 +53,17 @@ export function bootstrapWorker(): WorkerDeps {
     queues,
     publisher: new BullJobPublisher(queues),
     cipher: new SecretCipher(env.INTEGRATION_SECRET_KEY),
-    storage: new S3DocumentStorage(createS3Client(env.AWS_REGION), { bucket: env.S3_INVOICES_BUCKET, sse: env.S3_SSE, kmsKeyId: env.S3_KMS_KEY_ID }),
-    renderer: new PuppeteerPdfRenderer(env.PDF_RENDER_TIMEOUT_MS),
+    storage: createDocumentStorage(env),
+    renderer:
+      env.PDF_RENDERER === "stub"
+        ? new StubPdfRenderer()
+        : new PuppeteerPdfRenderer(env.PDF_RENDER_TIMEOUT_MS, {
+            maxRendersPerBrowser: env.PDF_BROWSER_MAX_RENDERS,
+            // The BullMQ pdf worker never runs more than this many jobs at once; the renderer
+            // enforces the same bound itself (and fails fast beyond it) as a safety net.
+            maxConcurrentRenders: env.WORKER_PDF_CONCURRENCY,
+            maxQueuedRenders: env.PDF_RENDER_QUEUE_MAX,
+          }),
     callbackPolicy: { privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES },
     issuance: { db, invoicePrefix: env.INVOICE_SERIES_PREFIX, creditNotePrefix: env.CREDIT_NOTE_SERIES_PREFIX },
   };

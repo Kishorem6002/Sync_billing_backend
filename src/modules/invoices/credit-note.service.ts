@@ -216,6 +216,7 @@ export async function issueCreditNoteForEvent(deps: IssuanceDeps, eventId: strin
           action: "CREDIT_NOTE_ISSUED",
           entityType: "credit_note",
           entityId: result.creditNote.id,
+          requestId: event.request_id,
           details: { number: result.creditNote.number, invoice: result.invoiceNumber, eventId },
         });
         return { kind: "ISSUED", documentId: result.creditNote.id, number: result.creditNote.number } as ProcessOutcome;

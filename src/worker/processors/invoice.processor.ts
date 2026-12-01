@@ -1,5 +1,7 @@
 import type { Job } from "bullmq";
 import type { Db } from "../../infrastructure/database/prisma";
+import { classifyDbError } from "../../infrastructure/database/transaction";
+import { metrics } from "../../infrastructure/monitoring/metrics";
 import type { Logger } from "../../infrastructure/monitoring/logger";
 import { captureError } from "../../infrastructure/monitoring/sentry";
 import type { InvoiceJob } from "../../infrastructure/queues/queue.types";
@@ -35,14 +37,25 @@ export function invoiceProcessor(deps: { db: Db; logger: Logger; issuance: Issua
         },
         "event processed",
       );
-      if (outcome.kind === "FAILED") captureError(new Error(`Event ${eventId} failed: ${outcome.code}`), { eventId, code: outcome.code });
+      metrics.observe("invoice_accept_to_done_ms", Date.now() - event.createdAt.getTime());
+      if (outcome.kind === "FAILED") {
+        metrics.inc("invoice_events_failed_total", { code: outcome.code });
+        captureError(new Error(`Event ${eventId} failed: ${outcome.code}`), { eventId, code: outcome.code });
+      }
       return outcome;
     } catch (e) {
-      deps.logger.warn({ eventId, attempt: job.attemptsMade + 1, err: (e as Error).message }, "event processing error");
+      // Every error reaching here rolled the issuing transaction back, so no number was consumed.
+      // Lock timeouts, deadlocks, pool exhaustion and connection loss are transient: BullMQ retries
+      // with exponential backoff + jitter (queue.registry.ts) so contending workers spread out.
+      const errorClass = classifyDbError(e);
+      metrics.inc("invoice_processing_errors_total", { class: errorClass });
+      deps.logger.warn({ eventId, attempt: job.attemptsMade + 1, errorClass, err: (e as Error).message }, "event processing error");
       if (isFinalAttempt(job)) {
-        captureError(e, { eventId });
+        captureError(e, { eventId, errorClass });
+        metrics.inc("invoice_events_failed_total", { code: "PROCESSING_ERROR" });
         return failEvent(deps.db, eventId, "PROCESSING_ERROR", (e as Error).message);
       }
+      metrics.inc("job_retries_total", { queue: "invoice" });
       throw e;
     }
   };

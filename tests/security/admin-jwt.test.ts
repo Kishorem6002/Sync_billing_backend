@@ -6,7 +6,7 @@ import { createApp } from "../../src/api/app";
 import { MemoryKeyValueStore } from "../../src/infrastructure/redis/redis";
 import { hashPassword } from "../../src/modules/auth/password.service";
 import { csrfTokenFor, verifyAccessToken, verifyRefreshToken } from "../../src/modules/auth/token.service";
-import { loadEnv } from "../../src/shared/config/env";
+import { loadEnv, registrableDomain } from "../../src/shared/config/env";
 import { JwtError, signJwt, verifyJwt } from "../../src/shared/security/jwt";
 import { SecretCipher } from "../../src/shared/security/encryption";
 import type { ApiDeps } from "../../src/shared/types/deps";
@@ -165,7 +165,7 @@ describe("admin HTTP authentication (stubbed database)", () => {
 
   it("login sets HttpOnly, SameSite=Strict cookies with explicit paths and never returns tokens in JSON", async () => {
     const { app, db } = appWith();
-    const res = await request(app).post("/api/admin/auth/login").set("Content-Type", "application/json").send(loginBody);
+    const res = await request(app).post("/api/admin/auth/login").set("Origin", env.CORS_ORIGIN).set("Content-Type", "application/json").send(loginBody);
     expect(res.status).toBe(200);
     const c = setCookies(res.headers);
     expect(Object.keys(c).sort()).toEqual(["sb_at", "sb_rt"]);
@@ -188,15 +188,70 @@ describe("admin HTTP authentication (stubbed database)", () => {
     expect(JSON.stringify(stored)).not.toContain(c["sb_rt"]!.value);
   });
 
-  it("production cookies are Secure and honour ADMIN_AUTH_COOKIE_DOMAIN", async () => {
-    const { app } = appWith({
-      envOver: { NODE_ENV: "production", APP_ENV: "production", INVOICE_SERIES_PREFIX: "EFIQ", ADMIN_AUTH_COOKIE_DOMAIN: "billing.efiqone.com" },
-    });
-    const res = await request(app).post("/api/admin/auth/login").set("Content-Type", "application/json").send(loginBody);
+  // The real deployment domains (infra doc + staging plan). Portal and API are the same site
+  // (efiqone.com), so SameSite=Strict host-only cookies on the API host reach credentialed fetches.
+  const DEPLOYMENTS = {
+    production: {
+      NODE_ENV: "production",
+      APP_ENV: "production",
+      INVOICE_SERIES_PREFIX: "EFIQ",
+      PUBLIC_HOST: "billing.efiqone.com",
+      CORS_ORIGIN: "https://billing-admin.efiqone.com",
+    },
+    staging: {
+      NODE_ENV: "production",
+      APP_ENV: "staging",
+      INVOICE_SERIES_PREFIX: "TEST",
+      PUBLIC_HOST: "staging-billing.efiqone.com",
+      CORS_ORIGIN: "https://staging-admin.efiqone.com",
+    },
+  } as const;
+
+  it.each(Object.entries(DEPLOYMENTS))("%s cookies are HttpOnly, Secure, SameSite=Strict and host-only", async (_name, envOver) => {
+    const { app } = appWith({ envOver });
+    const res = await request(app).post("/api/admin/auth/login").set("Origin", envOver.CORS_ORIGIN).set("Content-Type", "application/json").send(loginBody);
     expect(res.status).toBe(200);
-    for (const v of Object.values(setCookies(res.headers))) {
+    const c = setCookies(res.headers);
+    expect(Object.keys(c).sort()).toEqual(["sb_at", "sb_rt"]);
+    for (const v of Object.values(c)) {
+      expect(v.attrs).toMatch(/;\s*HttpOnly/i);
       expect(v.attrs).toMatch(/;\s*Secure/i);
-      expect(v.attrs).toMatch(/Domain=billing\.efiqone\.com/i);
+      expect(v.attrs).toMatch(/;\s*SameSite=Strict/i);
+      expect(v.attrs).not.toMatch(/SameSite=(None|Lax)/i);
+      expect(v.attrs).not.toMatch(/Domain=/i);
+    }
+  });
+
+  it.each(Object.entries(DEPLOYMENTS))("%s CORS: credentialed preflight from the exact portal origin only, never a wildcard", async (_name, envOver) => {
+    const { app } = appWith({ envOver });
+    const preflight = (origin: string) =>
+      request(app)
+        .options("/api/admin/auth/refresh")
+        .set("Origin", origin)
+        .set("Access-Control-Request-Method", "POST")
+        .set("Access-Control-Request-Headers", "content-type,x-csrf-token");
+    const ok = await preflight(envOver.CORS_ORIGIN);
+    expect(ok.status).toBe(204);
+    expect(ok.headers["access-control-allow-origin"]).toBe(envOver.CORS_ORIGIN);
+    expect(ok.headers["access-control-allow-credentials"]).toBe("true");
+    expect(ok.headers["access-control-allow-headers"]).toMatch(/X-CSRF-Token/i);
+    expect(ok.headers["vary"]).toMatch(/Origin/i);
+    // Other origins (including a Netlify preview and the other environment's portal) get no match:
+    // the allowed origin is a fixed string, never reflected and never "*".
+    for (const foreign of [
+      "https://evil.example",
+      "https://deploy-preview-1--efiq-admin.netlify.app",
+      "https://staging-admin.efiqone.com",
+      "https://billing-admin.efiqone.com",
+    ]) {
+      if (foreign === envOver.CORS_ORIGIN) continue;
+      const res = await preflight(foreign);
+      expect(res.headers["access-control-allow-origin"]).not.toBe(foreign);
+      expect(res.headers["access-control-allow-origin"]).not.toBe("*");
+      // A state-changing request from that origin is refused server-side as well.
+      expect((await request(app).post("/api/admin/auth/login").set("Origin", foreign).set("Content-Type", "application/json").send(loginBody)).status).toBe(
+        403,
+      );
     }
   });
 
@@ -246,7 +301,7 @@ describe("admin HTTP authentication (stubbed database)", () => {
       failedLoginCount: 0,
       lockedUntil: null,
     }));
-    const login = await request(app).post("/api/admin/auth/login").set("Content-Type", "application/json").send(loginBody);
+    const login = await request(app).post("/api/admin/auth/login").set("Origin", env.CORS_ORIGIN).set("Content-Type", "application/json").send(loginBody);
     expect(login.status).toBe(403);
     expect(login.headers["set-cookie"]).toBeUndefined();
     const res = await me(app, mintAccess(cfg, ADMIN_ID, FAMILY));
@@ -274,6 +329,7 @@ describe("admin HTTP authentication (stubbed database)", () => {
     const { app, db } = appWith();
     const res = await request(app)
       .post("/api/admin/auth/logout")
+      .set("Origin", env.CORS_ORIGIN)
       .set("Cookie", cookieHeader({ sb_at: mintAccess(cfg, ADMIN_ID, FAMILY) }));
     expect(res.status).toBe(403);
     expect(res.headers["set-cookie"]).toBeUndefined();
@@ -281,7 +337,7 @@ describe("admin HTTP authentication (stubbed database)", () => {
   });
 
   it("logout without any session is an idempotent 204 that clears both cookies", async () => {
-    const res = await request(appWith().app).post("/api/admin/auth/logout");
+    const res = await request(appWith().app).post("/api/admin/auth/logout").set("Origin", env.CORS_ORIGIN);
     expect(res.status).toBe(204);
     const c = setCookies(res.headers);
     expect(c["sb_at"]!.attrs).toMatch(/Expires=Thu, 01 Jan 1970/);
@@ -290,11 +346,77 @@ describe("admin HTTP authentication (stubbed database)", () => {
 
   it("refresh without a refresh cookie is 401 and does not accept an access token", async () => {
     const { app } = appWith();
-    expect((await request(app).post("/api/admin/auth/refresh")).status).toBe(401);
+    expect((await request(app).post("/api/admin/auth/refresh").set("Origin", env.CORS_ORIGIN)).status).toBe(401);
     const res = await request(app)
       .post("/api/admin/auth/refresh")
+      .set("Origin", env.CORS_ORIGIN)
       .set("Cookie", cookieHeader({ sb_rt: mintAccess(cfg, ADMIN_ID, FAMILY) }));
     expect(res.status).toBe(401);
+  });
+
+  describe("Origin is required on login, refresh and logout", () => {
+    const paths = ["/api/admin/auth/login", "/api/admin/auth/refresh", "/api/admin/auth/logout"];
+    it.each([
+      ["missing", undefined],
+      ["null (sandboxed iframe / file://)", "null"],
+      ["foreign", "https://evil.example"],
+      ["same host, other scheme", env.CORS_ORIGIN.replace(/^https:/, "http:")],
+      ["trailing slash", `${env.CORS_ORIGIN}/`],
+      ["other port", `${env.CORS_ORIGIN}:8443`],
+      ["subdomain of the portal", env.CORS_ORIGIN.replace("://", "://x.")],
+    ])("%s Origin -> 403 CSRF_INVALID before any credential or cookie is processed", async (_name, origin) => {
+      const { app, db } = appWith();
+      for (const path of paths) {
+        let r = request(app)
+          .post(path)
+          .set("Content-Type", "application/json")
+          .set("Cookie", cookieHeader({ sb_at: mintAccess(cfg, ADMIN_ID, FAMILY) }));
+        if (origin !== undefined) r = r.set("Origin", origin);
+        const res = await r.send(loginBody);
+        expect(res.status, path).toBe(403);
+        expect(res.body.error.code, path).toBe("CSRF_INVALID");
+        expect(res.headers["set-cookie"], path).toBeUndefined();
+      }
+      expect(db.adminUser.findUnique).not.toHaveBeenCalled();
+      expect(db.adminRefreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it("the exact portal Origin is accepted", async () => {
+      const { app } = appWith();
+      expect(
+        (await request(app).post("/api/admin/auth/login").set("Origin", env.CORS_ORIGIN).set("Content-Type", "application/json").send(loginBody)).status,
+      ).toBe(200);
+      expect((await request(app).post("/api/admin/auth/logout").set("Origin", env.CORS_ORIGIN)).status).toBe(204);
+      expect((await request(app).post("/api/admin/auth/refresh").set("Origin", env.CORS_ORIGIN)).status).toBe(401); // no cookie
+    });
+
+    it("authenticated routes keep CSRF-token validation (Origin alone is not enough)", async () => {
+      const { app } = appWith();
+      const res = await request(app)
+        .post("/api/admin/products")
+        .set("Origin", env.CORS_ORIGIN)
+        .set("Content-Type", "application/json")
+        .set("Cookie", cookieHeader({ sb_at: mintAccess(cfg, ADMIN_ID, FAMILY) }))
+        .send("{}");
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe("CSRF_INVALID");
+    });
+  });
+
+  it("a refresh that fails for a non-authentication reason (5xx) keeps the cookies so it can be retried", async () => {
+    const { app } = appWith(); // the stub database has no $transaction: rotation throws a 500
+    const now = Math.floor(Date.now() / 1000);
+    const rt = rawJwt(
+      { alg: "HS256", typ: "JWT" },
+      { sub: ADMIN_ID, iss: cfg.issuer, aud: cfg.audience, iat: now, exp: now + 3600, jti: randomUUID(), fam: FAMILY, token_use: "refresh" },
+      cfg.refreshKey,
+    );
+    const res = await request(app)
+      .post("/api/admin/auth/refresh")
+      .set("Origin", env.CORS_ORIGIN)
+      .set("Cookie", cookieHeader({ sb_rt: rt }));
+    expect(res.status).toBe(500);
+    expect(res.headers["set-cookie"]).toBeUndefined();
   });
 
   it("tokens are never accepted from the Authorization header or the query string", async () => {
@@ -323,6 +445,93 @@ describe("configuration validation", () => {
     fails({ ADMIN_AUTH_COOKIE_DOMAIN: "https://evil.example/" });
     const e = loadEnv({ ...good });
     expect([e.JWT_ACCESS_TTL, e.JWT_REFRESH_TTL]).toEqual([900, 604_800]);
+  });
+
+  it("rejects the same JWT key bytes even when written in a different base64 form", () => {
+    const key = randomBytes(48);
+    const forms = [key.toString("base64"), key.toString("base64url"), key.toString("base64").replace(/=+$/, "")];
+    for (const a of forms) for (const b of forms) fails({ JWT_ACCESS_SECRET: a, JWT_REFRESH_SECRET: b });
+    expect(() => loadEnv({ ...good, JWT_ACCESS_SECRET: forms[0], JWT_REFRESH_SECRET: randomBytes(48).toString("base64") })).not.toThrow();
+  });
+
+  it("refresh-token concurrency grace: default 10 s, 0 disables, at most 30 s", () => {
+    expect(loadEnv({ ...good }).JWT_REFRESH_REUSE_GRACE_SECONDS).toBe(10);
+    expect(loadEnv({ ...good, JWT_REFRESH_REUSE_GRACE_SECONDS: "0" }).JWT_REFRESH_REUSE_GRACE_SECONDS).toBe(0);
+    fails({ JWT_REFRESH_REUSE_GRACE_SECONDS: "31" });
+    fails({ JWT_REFRESH_REUSE_GRACE_SECONDS: "-1" });
+  });
+
+  it("CORS_ORIGIN must be an exact origin in every environment", () => {
+    for (const bad of [
+      "https://admin.test.local/",
+      "https://admin.test.local/login",
+      "https://*.test.local",
+      "*",
+      "admin.test.local",
+      "https://admin.test.local?x=1",
+    ]) {
+      fails({ CORS_ORIGIN: bad });
+    }
+  });
+
+  describe("deployed environments (NODE_ENV=production)", () => {
+    const production = {
+      NODE_ENV: "production",
+      APP_ENV: "production",
+      INVOICE_SERIES_PREFIX: "EFIQ",
+      PUBLIC_HOST: "billing.efiqone.com",
+      CORS_ORIGIN: "https://billing-admin.efiqone.com",
+    };
+    const staging = {
+      NODE_ENV: "production",
+      APP_ENV: "staging",
+      INVOICE_SERIES_PREFIX: "TEST",
+      PUBLIC_HOST: "staging-billing.efiqone.com",
+      CORS_ORIGIN: "https://staging-admin.efiqone.com",
+    };
+
+    it("accepts the production and staging domain pairs; cookies are Secure, Strict and host-only", () => {
+      for (const over of [production, staging]) {
+        const c = authConfig(loadEnv({ ...good, ...over }));
+        expect([c.secureCookies, c.cookieDomain]).toEqual([true, undefined]);
+      }
+    });
+
+    it("staging and production must run NODE_ENV=production", () => {
+      fails({ ...production, NODE_ENV: "development" });
+      fails({ ...staging, NODE_ENV: "development" });
+      fails({ ...staging, NODE_ENV: "test" });
+    });
+
+    it("rejects an http portal origin", () => {
+      fails({ ...production, CORS_ORIGIN: "http://billing-admin.efiqone.com" });
+    });
+
+    it("rejects a portal on a different site than the API (SameSite=Strict cookies would never be sent)", () => {
+      fails({ ...staging, CORS_ORIGIN: "https://deploy-preview-12--efiq-billing-admin.netlify.app" });
+      fails({ ...production, CORS_ORIGIN: "https://billing-admin.efiqone.net" });
+      fails({ ...production, PUBLIC_HOST: "sync-billing-api.up.railway.app" });
+      // Two apps on a shared hosting suffix are different sites, even with a common parent.
+      fails({ ...production, PUBLIC_HOST: "api.netlify.app", CORS_ORIGIN: "https://admin.netlify.app" });
+    });
+
+    it("rejects a malformed PUBLIC_HOST and any cookie Domain (cookies stay host-only)", () => {
+      for (const host of ["https://billing.efiqone.com", "billing.efiqone.com:443", "Billing.efiqone.com", "billing.efiqone.com/api"])
+        fails({ ...production, PUBLIC_HOST: host });
+      fails({ ...production, ADMIN_AUTH_COOKIE_DOMAIN: "efiqone.com" });
+      fails({ ...production, ADMIN_AUTH_COOKIE_DOMAIN: "billing.efiqone.com" });
+    });
+  });
+
+  it("registrableDomain approximates the Public Suffix List for the hosts we deploy", () => {
+    expect(registrableDomain("billing-admin.efiqone.com")).toBe("efiqone.com");
+    expect(registrableDomain("staging-billing.efiqone.com")).toBe("efiqone.com");
+    expect(registrableDomain("a.b.example.co.in")).toBe("example.co.in");
+    expect(registrableDomain("deploy-preview-1--x.netlify.app")).toBe("deploy-preview-1--x.netlify.app");
+    expect(registrableDomain("x.up.railway.app")).toBe("x.up.railway.app");
+    expect(registrableDomain("netlify.app")).toBeUndefined();
+    expect(registrableDomain("localhost")).toBeUndefined();
+    expect(registrableDomain("10.0.0.1")).toBeUndefined();
   });
 });
 

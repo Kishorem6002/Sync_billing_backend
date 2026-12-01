@@ -1,5 +1,6 @@
 import type { Request, RequestHandler } from "express";
 import type { KeyValueStore } from "../../infrastructure/redis/redis";
+import { metrics } from "../../infrastructure/monitoring/metrics";
 import { redisKeys } from "../../infrastructure/redis/redis-keys";
 import { AppError } from "../../shared/errors/app.error";
 
@@ -23,12 +24,16 @@ export function rateLimit(kv: KeyValueStore, opts: RateLimitOptions): RequestHan
         res.setHeader("RateLimit-Limit", String(limit));
         res.setHeader("RateLimit-Remaining", String(Math.max(0, limit - count)));
         if (count > limit) {
+          metrics.inc("rate_limit_rejections_total", { bucket: opts.bucket });
           res.setHeader("Retry-After", String(opts.windowSeconds - (Math.floor(Date.now() / 1000) % opts.windowSeconds)));
           return next(new AppError("RATE_LIMITED", "Too many requests"));
         }
         next();
       },
-      () => next(new AppError("DEPENDENCY_UNAVAILABLE", "Rate limiter unavailable")),
+      () => {
+        metrics.inc("rate_limit_unavailable_total", { bucket: opts.bucket });
+        next(new AppError("DEPENDENCY_UNAVAILABLE", "Rate limiter unavailable"));
+      },
     );
   };
 }

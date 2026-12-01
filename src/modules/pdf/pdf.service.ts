@@ -5,7 +5,10 @@ import { sha256Hex } from "../../shared/security/hmac";
 import { toIsoDate } from "../../shared/utils/time";
 import { createCallbackInTx } from "../callbacks/callback.repository";
 import type { CustomerSnapshot, PaymentSnapshot, SupplierSnapshot } from "../invoices/invoice.types";
-import type { DocumentStorage } from "../storage/storage.types";
+import { metrics } from "../../infrastructure/monitoring/metrics";
+import { audit } from "../audit/audit.service";
+import { DocumentConsistencyError, DocumentTooLargeError, type DocumentStorage, type StoredObject } from "../storage/storage.types";
+import { pinPdfTimestamps } from "./pdf-normalize";
 import type { PdfRenderer } from "./pdf-renderer.service";
 import { renderDocumentHtml, type DocumentView } from "./templates/document.template";
 
@@ -14,7 +17,46 @@ export interface PdfDeps {
   renderer: PdfRenderer;
   storage: DocumentStorage;
   appEnv: string;
+  /** PDF_MAX_BYTES. Defaults to 5 MiB. */
+  maxPdfBytes?: number;
 }
+
+export const DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024;
+/** Template input bound. Requests are at most 256 KiB and 100 lines, so real documents are far smaller. */
+export const MAX_HTML_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Render -> size check -> deterministic bytes -> hash -> write-once store. Nothing here touches
+ * the database; the caller records the result. Throws DocumentTooLargeError (permanent) or
+ * DocumentConsistencyError (permanent, operator action) or transient renderer/S3 errors.
+ *
+ * Memory: one full-size PDF buffer per document. The renderer hands over a buffer it no longer
+ * references, timestamps are pinned in that buffer (no copy), and the same bytes are hashed and
+ * uploaded. The HTML is hashed before rendering so the string is not kept alive during upload.
+ */
+export async function renderAndStore(deps: Pick<PdfDeps, "renderer" | "storage" | "maxPdfBytes">, key: string, view: DocumentView, issuedAt: Date): Promise<StoredObject> {
+  const limit = deps.maxPdfBytes ?? DEFAULT_MAX_PDF_BYTES;
+  let html: string | undefined = renderDocumentHtml(view);
+  const htmlBytes = Buffer.byteLength(html);
+  if (htmlBytes > MAX_HTML_BYTES) throw new DocumentTooLargeError(htmlBytes, MAX_HTML_BYTES);
+  const sourceSha256 = sha256Hex(html);
+  const rendering = deps.renderer.render(html);
+  html = undefined;
+  let pdf: Buffer | undefined = await rendering;
+  metrics.observe("pdf_size_bytes", pdf.length);
+  if (pdf.length > limit) {
+    metrics.inc("pdf_oversized_total");
+    const size = pdf.length;
+    pdf = undefined; // release the buffer before failing
+    throw new DocumentTooLargeError(size, limit);
+  }
+  const pinned = pinPdfTimestamps(pdf, issuedAt, { inPlace: true });
+  if (!pinned.pinned) metrics.inc("pdf_timestamp_pin_skipped_total");
+  return deps.storage.putPdfOnce(key, pinned.pdf, sha256Hex(pinned.pdf), { sourceSha256 });
+}
+
+/** Errors no retry can fix: fail the document now and alert, instead of burning BullMQ attempts. */
+export const isPermanentDocumentError = (e: unknown) => e instanceof DocumentConsistencyError || e instanceof DocumentTooLargeError;
 
 export type PdfOutcome = "GENERATED" | "ALREADY_DONE" | "NOT_FOUND";
 
@@ -43,8 +85,10 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
       totals: { taxable: invoice.taxableValue, cgst: invoice.cgstAmount, sgst: invoice.sgstAmount, igst: invoice.igstAmount, total: invoice.totalAmount },
       payment: invoice.payment as PaymentSnapshot | null,
     };
-    const pdf = await deps.renderer.render(renderDocumentHtml(view));
-    const stored = await deps.storage.putPdfOnce(objectKey(deps.appEnv, "invoices", invoice.series.fyCode, invoice.number), pdf, sha256Hex(pdf));
+    const stored = await renderAndStore(deps, objectKey(deps.appEnv, "invoices", invoice.series.fyCode, invoice.number), view, invoice.issuedAt);
+    if (!stored.created) metrics.inc("pdf_reconciled_existing_total");
+    // Reconciliation is safe to repeat: the guarded update matches at most once, so the
+    // document callback below is created exactly once even with duplicate jobs or retries.
     await withTransaction(deps.db, async (tx) => {
       const res = await tx.invoice.updateMany({
         where: { id: invoice.id, documentStatus: { not: "GENERATED" } },
@@ -59,7 +103,8 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
           document_status: "GENERATED",
         });
       }
-    });
+    }, { name: "record_document" });
+    metrics.inc("documents_generated_total", { type: "invoice" });
     return "GENERATED";
   }
 
@@ -100,18 +145,56 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
     totals: { taxable: note.taxableValue, cgst: note.cgstAmount, sgst: note.sgstAmount, igst: note.igstAmount, total: note.totalAmount },
     note: note.reason,
   };
-  const pdf = await deps.renderer.render(renderDocumentHtml(view));
-  const stored = await deps.storage.putPdfOnce(objectKey(deps.appEnv, "credit-notes", note.series.fyCode, note.number), pdf, sha256Hex(pdf));
+  const stored = await renderAndStore(deps, objectKey(deps.appEnv, "credit-notes", note.series.fyCode, note.number), view, note.issuedAt);
+  if (!stored.created) metrics.inc("pdf_reconciled_existing_total");
   await deps.db.creditNote.updateMany({
     where: { id: note.id, documentStatus: { not: "GENERATED" } },
     data: { documentStatus: "GENERATED", pdfS3Key: stored.key, pdfSha256: stored.sha256, pdfGeneratedAt: new Date() },
   });
+  metrics.inc("documents_generated_total", { type: "credit_note" });
   return "GENERATED";
 }
 
-export async function markDocumentFailed(db: Db, documentId: string): Promise<void> {
-  await db.invoice.updateMany({ where: { id: documentId, documentStatus: "PENDING" }, data: { documentStatus: "FAILED" } });
-  await db.creditNote.updateMany({ where: { id: documentId, documentStatus: "PENDING" }, data: { documentStatus: "FAILED" } });
+/**
+ * Marks a PENDING document FAILED (the invoice itself is untouched) and, for a permanent
+ * document error, records an audit event so the inconsistency is traceable. A FAILED document
+ * can be regenerated (POST /api/admin/documents/:id/regenerate) after the cause is resolved.
+ */
+export async function markDocumentFailed(db: Db, documentId: string, cause?: unknown): Promise<void> {
+  await withTransaction(
+    db,
+    async (tx) => {
+      const inv = await tx.invoice.updateMany({ where: { id: documentId, documentStatus: "PENDING" }, data: { documentStatus: "FAILED" } });
+      const cn = await tx.creditNote.updateMany({ where: { id: documentId, documentStatus: "PENDING" }, data: { documentStatus: "FAILED" } });
+      if (inv.count + cn.count === 0) return;
+      metrics.inc("documents_failed_total", { reason: cause instanceof Error ? cause.name : "unknown" });
+      await audit(tx, {
+        actorType: "SYSTEM",
+        action: "DOCUMENT_FAILED",
+        entityType: inv.count ? "invoice" : "credit_note",
+        entityId: documentId,
+        details: documentFailureDetails(cause),
+      });
+    },
+    { name: "fail_document" },
+  );
+}
+
+function documentFailureDetails(cause: unknown): Record<string, string> {
+  if (cause instanceof DocumentConsistencyError) {
+    const d = cause.details;
+    return {
+      error: cause.name,
+      kind: cause.kind,
+      key: d.key,
+      ...(d.expectedSha256 && { expectedSha256: d.expectedSha256 }),
+      ...(d.existingSha256 && { existingSha256: d.existingSha256 }),
+      ...(d.existingSourceSha256 && { existingSourceSha256: d.existingSourceSha256 }),
+      ...(d.newSourceSha256 && { newSourceSha256: d.newSourceSha256 }),
+    };
+  }
+  if (cause instanceof DocumentTooLargeError) return { error: cause.name, bytes: String(cause.bytes), limit: String(cause.limit) };
+  return { error: cause instanceof Error ? cause.name : "unknown", message: String((cause as Error)?.message ?? "").slice(0, 300) };
 }
 
 /** Short-lived link for an integration's own invoice. */

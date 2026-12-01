@@ -8,3 +8,8 @@ src/generated/
 *.log
 .DS_Store
 .puppeteer-cache/
+
+# local E2E harness output
+.e2e-documents/
+.local-documents/
+e2e-report-*.json

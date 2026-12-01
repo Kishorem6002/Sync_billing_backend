@@ -70,14 +70,22 @@ describe.skipIf(!hasDb)("outbox dispatch, recovery, callbacks and documents (Pos
         published.push([q, jobId, data]);
       }),
     };
+    // First publish fails: that row and the rest of the batch are released with backoff
+    // (Redis is presumed unavailable) instead of each waiting on a dead connection.
     await dispatchOnce({ db, publisher, logger, workerId: "w1" });
-    expect(published).toHaveLength(2);
+    expect(published).toHaveLength(0);
+    let rows = await db.outbox.findMany();
+    expect(rows.every((r) => r.status === "PENDING" && r.claimedUntil === null && r.availableAt.getTime() > Date.now())).toBe(true);
+    expect(rows.filter((r) => r.lastError === "redis down")).toHaveLength(1);
+    expect(rows.filter((r) => r.lastError === "skipped: redis down")).toHaveLength(2);
+
+    // Redis is back and the backoff has elapsed: every row is published under its outbox id.
+    await db.outbox.updateMany({ data: { availableAt: new Date(Date.now() - 1000) } });
+    await dispatchOnce({ db, publisher, logger, workerId: "w1" });
+    expect(published).toHaveLength(3);
     expect(published[0]![0]).toBe("sb-invoice");
-    const rows = await db.outbox.findMany();
-    expect(rows.filter((r) => r.status === "DISPATCHED")).toHaveLength(2);
-    const failed = rows.find((r) => r.status === "PENDING")!;
-    expect(failed.lastError).toBe("redis down");
-    expect(failed.availableAt.getTime()).toBeGreaterThan(Date.now());
+    rows = await db.outbox.findMany();
+    expect(rows.filter((r) => r.status === "DISPATCHED")).toHaveLength(3);
     for (const [, jobId] of published) expect(rows.some((r) => r.id === jobId)).toBe(true);
   });
 
@@ -128,7 +136,7 @@ describe.skipIf(!hasDb)("outbox dispatch, recovery, callbacks and documents (Pos
     });
 
     it("renders from snapshots, stores write-once, records the hash and queues document callback", async () => {
-      const put = vi.fn(async (key: string, _b: Buffer, sha256: string) => ({ key, sha256, created: true }));
+      const put = vi.fn(async (key: string, _b: Buffer, sha256: string) => ({ key, sha256, created: true, verification: "UPLOADED" as const }));
       const storage: DocumentStorage = { putPdfOnce: put, presignedGetUrl: vi.fn() };
       const renderer = { render: vi.fn(async (html: string) => Buffer.from(`%PDF-fake ${html.length}`)), close: vi.fn() };
       expect(await generateDocument({ db, renderer, storage, appEnv: "test" }, invoiceId)).toBe("GENERATED");

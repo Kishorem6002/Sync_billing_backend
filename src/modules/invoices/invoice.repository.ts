@@ -10,12 +10,14 @@ export interface LockedEvent {
   status: "ACCEPTED" | "PROCESSING" | "COMPLETED" | "FAILED";
   payload: unknown;
   source_transaction_id: string;
+  /** X-Request-ID of the HTTP request that submitted the event (audit correlation). */
+  request_id: string | null;
 }
 
 /** Row lock on the event: concurrent deliveries of the same job serialise here. */
 export async function lockEvent(tx: Tx, eventId: string): Promise<LockedEvent | undefined> {
   const rows = await tx.$queryRaw<LockedEvent[]>`
-    SELECT "id", "integration_id", "type", "status", "payload", "source_transaction_id"
+    SELECT "id", "integration_id", "type", "status", "payload", "source_transaction_id", "request_id"
       FROM "integration_event" WHERE "id" = ${eventId}::uuid FOR UPDATE`;
   return rows[0];
 }

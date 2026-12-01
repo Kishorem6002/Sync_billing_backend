@@ -27,6 +27,10 @@ export const ErrorCodes = {
   ACCOUNT_LOCKED: { status: 423, retryable: false },
   RATE_LIMITED: { status: 429, retryable: true },
   DEPENDENCY_UNAVAILABLE: { status: 503, retryable: true },
+  /** Load shedding (bounded work queue full). Expected under bursts; clients retry after Retry-After. */
+  SERVER_BUSY: { status: 503, retryable: true },
+  /** A document series cannot be opened because its prefix already belongs to another series. */
+  SERIES_CONFLICT: { status: 409, retryable: false },
   INTERNAL: { status: 500, retryable: true },
 } as const;
 

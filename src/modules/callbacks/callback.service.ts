@@ -3,6 +3,7 @@ import http from "node:http";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import type { Db } from "../../infrastructure/database/prisma";
+import { metrics } from "../../infrastructure/monitoring/metrics";
 import { CALLBACK_MAX_RESPONSE_BYTES, CALLBACK_TIMEOUT_MS } from "../../shared/config/constants";
 import type { SecretCipher } from "../../shared/security/encryption";
 import { callbackBody, callbackHeaders } from "./callback-signature.service";
@@ -105,6 +106,12 @@ export async function deliverCallback(deps: CallbackDeps, callbackId: string, is
 
   const delivered = error === null;
   const status = delivered ? "DELIVERED" : isFinalAttempt ? "FAILED" : "PENDING";
-  await recordAttempt(deps.db, cb.id, { attemptNo, url: url.toString(), statusCode, error, durationMs: Date.now() - started }, { status });
-  return delivered ? "DELIVERED" : isFinalAttempt ? "FAILED" : "RETRY";
+  const durationMs = Date.now() - started;
+  metrics.observe("callback_latency_ms", durationMs, { outcome: delivered ? "2xx" : statusCode ? `${Math.floor(statusCode / 100)}xx` : "network" });
+  const moved = await recordAttempt(deps.db, cb.id, { attemptNo, url: url.toString(), statusCode, error, durationMs }, { status });
+  const outcome: DeliveryOutcome = delivered ? "DELIVERED" : isFinalAttempt ? "FAILED" : "RETRY";
+  metrics.inc("callback_attempts_total", { outcome });
+  // Another delivery of the same callback finished first (overlapping jobs): nothing left to do.
+  if (!moved) return "SKIPPED";
+  return outcome;
 }

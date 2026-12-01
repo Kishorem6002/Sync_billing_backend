@@ -32,10 +32,12 @@ export function adminRoutes(deps: ApiDeps): Router {
   const auth = authHandlers(deps, cfg);
   const loginLimiter = rateLimit(deps.kv, { bucket: "login", windowSeconds: 300, limit: () => 20, subject: clientIp });
   const refreshLimiter = rateLimit(deps.kv, { bucket: "refresh", windowSeconds: 300, limit: () => 60, subject: clientIp });
-  const origin = originCheck(deps.env.CORS_ORIGIN);
-  // No access token is required here. Login and refresh are protected by the Origin check,
-  // SameSite=Strict cookies and rate limits. Logout requires the family's CSRF token whenever it
-  // finds a session to revoke. Refresh is never accepted as access authentication.
+  // The cookie-authenticated browser endpoints require an Origin header equal to CORS_ORIGIN
+  // (a missing Origin is rejected too). No access token is required here. Login and refresh are
+  // also protected by SameSite=Strict cookies and rate limits. Logout additionally requires the
+  // family's CSRF token whenever it finds a session to revoke. Refresh is never accepted as
+  // access authentication.
+  const origin = originCheck(deps.env.CORS_ORIGIN, { required: true });
   r.post("/auth/login", loginLimiter, origin, auth.login);
   r.post("/auth/refresh", refreshLimiter, origin, auth.refresh);
   r.post("/auth/logout", origin, auth.logout);

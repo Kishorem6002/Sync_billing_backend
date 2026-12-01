@@ -40,12 +40,24 @@ export function requireAdmin(deps: Pick<ApiDeps, "db">, cfg: AdminAuthConfig): R
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** Rejects state-changing requests whose Origin (when sent) is not the admin portal. */
-export function originCheck(allowedOrigin: string): RequestHandler {
+/**
+ * Rejects state-changing requests whose Origin is not exactly the admin portal's origin.
+ *
+ * `required: true` (login, refresh, logout) also rejects a missing Origin. Browsers send Origin on
+ * every cross-origin fetch and on every POST, so only non-browser clients omit it; those clients
+ * must send the portal origin explicitly (it is not a credential: a non-browser client can set
+ * it freely, and still needs a password or a valid refresh cookie). "Origin: null" (sandboxed
+ * iframes, file://, opaque redirects) never matches.
+ *
+ * Without `required` (routes behind requireAdmin), a missing Origin is tolerated because those
+ * routes additionally require the family-bound X-CSRF-Token.
+ */
+export function originCheck(allowedOrigin: string, opts: { required?: boolean } = {}): RequestHandler {
   return (req, _res, next) => {
     if (SAFE_METHODS.has(req.method)) return next();
     const origin = req.header("origin");
-    if (origin && origin !== allowedOrigin) return next(new AppError("CSRF_INVALID", "Cross-origin request rejected"));
+    if (!origin) return opts.required ? next(new AppError("CSRF_INVALID", "Origin header required")) : next();
+    if (origin !== allowedOrigin) return next(new AppError("CSRF_INVALID", "Cross-origin request rejected"));
     next();
   };
 }

@@ -16,6 +16,13 @@ export function errorHandler(logger: Logger): ErrorRequestHandler {
     if (e instanceof z.ZodError) e = toValidationError(e);
 
     if (isAppError(e)) {
+      if (e.code === "SERVER_BUSY") {
+        // Load shedding is expected behaviour, not a fault: no Sentry event.
+        logger.warn({ requestId: req.requestId, code: e.code }, "request shed (server busy)");
+        res.setHeader("Retry-After", "2");
+        res.status(e.status).json({ error: { code: e.code, message: e.message } });
+        return;
+      }
       if (e.status >= 500) {
         logger.error({ requestId: req.requestId, code: e.code, err: e.message }, "request failed");
         captureError(e, { requestId: req.requestId, code: e.code });

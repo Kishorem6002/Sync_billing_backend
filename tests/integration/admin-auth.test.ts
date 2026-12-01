@@ -42,6 +42,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
   const loginReq = (a: ReturnType<typeof createApp> | ReturnType<typeof request.agent>, password: string) =>
     (a as ReturnType<typeof request.agent>)
       .post("/api/admin/auth/login")
+      .set("Origin", deps.env.CORS_ORIGIN)
       .set("Content-Type", "application/json")
       .send(JSON.stringify({ email: EMAIL, password }));
 
@@ -154,7 +155,8 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
       const agent = request.agent(createApp(deps));
 
       // 1-2. Login succeeds with user info and a CSRF token, and sets the sb_at (access) and
-      // sb_rt (refresh) HttpOnly cookies (no Origin header, like Thunder Client).
+      // sb_rt (refresh) HttpOnly cookies. Thunder Client must send the portal Origin header
+      // explicitly (browsers always do); a missing Origin is rejected (see admin-jwt security tests).
       const login = await loginReq(agent, PASSWORD);
       expect(login.status).toBe(200);
       expect(login.body.user).toMatchObject({ email: EMAIL, role: "ADMIN", name: "Admin" });
@@ -182,9 +184,9 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
       expect((await agent.post("/api/admin/products").set("X-CSRF-Token", login.body.csrfToken).send(product)).status).toBe(201);
 
       // 6. Logout (needs CSRF) revokes the token family, even if the old access cookie is replayed.
-      expect((await agent.post("/api/admin/auth/logout")).status).toBe(403);
+      expect((await agent.post("/api/admin/auth/logout").set("Origin", deps.env.CORS_ORIGIN)).status).toBe(403);
       const oldAccess = `sb_at=${cookies["sb_at"]!.value}`;
-      expect((await agent.post("/api/admin/auth/logout").set("X-CSRF-Token", login.body.csrfToken)).status).toBe(204);
+      expect((await agent.post("/api/admin/auth/logout").set("Origin", deps.env.CORS_ORIGIN).set("X-CSRF-Token", login.body.csrfToken)).status).toBe(204);
       expect((await agent.get("/api/admin/me")).status).toBe(401);
       expect((await request(createApp(deps)).get("/api/admin/me").set("Cookie", oldAccess)).status).toBe(401);
     });
@@ -250,6 +252,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
       expect(JSON.stringify(auditRow, (_k, v) => (typeof v === "bigint" ? v.toString() : v))).not.toContain(EIGHT);
       const login = await request(createApp(deps))
         .post("/api/admin/auth/login")
+        .set("Origin", deps.env.CORS_ORIGIN)
         .set("Content-Type", "application/json")
         .send(JSON.stringify({ email: "new@example.com", password: EIGHT }));
       expect(login.status).toBe(200);

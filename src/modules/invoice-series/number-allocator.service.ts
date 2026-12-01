@@ -8,6 +8,8 @@ export interface AllocatedNumber {
   seriesId: string;
   seq: number;
   number: string;
+  /** performance.now() when the series row lock was granted; the lock is held until commit. */
+  lockedAt?: number;
 }
 
 export const formatDocumentNumber = (prefix: string, padWidth: number, seq: number) => `${prefix}${String(seq).padStart(padWidth, "0")}`;
@@ -34,7 +36,7 @@ export async function allocateFromLocked(tx: Tx, series: LockedSeries): Promise<
     throw new AppError("SERIES_EXHAUSTED", `Series ${series.prefix} has no numbers left (max ${series.max_number})`);
   }
   await advanceCounter(tx, series.id, candidate + 1);
-  return { seriesId: series.id, seq: candidate, number: formatDocumentNumber(series.prefix, series.pad_width, candidate) };
+  return { seriesId: series.id, seq: candidate, number: formatDocumentNumber(series.prefix, series.pad_width, candidate), lockedAt: series.locked_at };
 }
 
 export async function allocateNumber(tx: Tx, supplierId: string, documentType: DocumentType, fy: FinancialYear, brandPrefix: string): Promise<AllocatedNumber> {

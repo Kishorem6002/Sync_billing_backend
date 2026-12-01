@@ -1,4 +1,5 @@
 import { Redis } from "ioredis";
+import { metrics } from "../monitoring/metrics";
 
 /**
  * The small set of Redis operations used outside BullMQ (nonces, rate limits, sessions,
@@ -18,6 +19,11 @@ export interface KeyValueStore {
   ping(): Promise<void>;
 }
 
+/**
+ * Address family: ioredis 6 already defaults to `family: 0` (IPv4 + IPv6 lookup, see
+ * node_modules/ioredis/built/redis/RedisOptions.js), which Railway's IPv6 private network needs.
+ * It is therefore not set here; do not set `family: 4`.
+ */
 export function createRedis(url: string, opts: { forBullWorker?: boolean; name?: string } = {}): Redis {
   return new Redis(url, {
     connectionName: opts.name,
@@ -33,11 +39,11 @@ export class RedisKeyValueStore implements KeyValueStore {
   constructor(private readonly redis: Redis) {}
 
   async setIfAbsent(key: string, ttlSeconds: number) {
-    return (await this.redis.set(key, "1", "EX", ttlSeconds, "NX")) === "OK";
+    return (await metrics.time("redis_op_ms", () => this.redis.set(key, "1", "EX", ttlSeconds, "NX"), { op: "set_nx" })) === "OK";
   }
 
   async incrementWindow(key: string, ttlSeconds: number) {
-    const res = await this.redis.multi().incr(key).expire(key, ttlSeconds, "NX").exec();
+    const res = await metrics.time("redis_op_ms", () => this.redis.multi().incr(key).expire(key, ttlSeconds, "NX").exec(), { op: "incr_window" });
     if (!res || res.length !== 2) throw new Error("Redis transaction aborted");
     const [inc, exp] = res as [[Error | null, unknown], [Error | null, unknown]];
     if (inc[0] || exp[0]) throw inc[0] ?? exp[0];

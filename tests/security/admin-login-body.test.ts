@@ -29,25 +29,27 @@ function app() {
   return { app: createApp(deps), db };
 }
 
+/** Browsers always send Origin on POST; login requires it (see the Origin tests in admin-jwt.test.ts). */
+const PORTAL = process.env["CORS_ORIGIN"]!;
 const body = JSON.stringify({ email: "admin@example.com", password: "not-the-password-123" });
 
 describe("admin login request body handling", () => {
   it("parses application/json and reaches the credential check (401, not 422)", async () => {
     const { app: a, db } = app();
-    const res = await request(a).post("/api/admin/auth/login").set("Content-Type", "application/json").send(body);
+    const res = await request(a).post("/api/admin/auth/login").set("Origin", PORTAL).set("Content-Type", "application/json").send(body);
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe("UNAUTHENTICATED");
     expect(db.adminUser.findUnique).toHaveBeenCalledWith({ where: { email: "admin@example.com" } });
   });
 
   it("accepts application/json with a charset parameter", async () => {
-    const res = await request(app().app).post("/api/admin/auth/login").set("Content-Type", "application/json; charset=utf-8").send(body);
+    const res = await request(app().app).post("/api/admin/auth/login").set("Origin", PORTAL).set("Content-Type", "application/json; charset=utf-8").send(body);
     expect(res.status).toBe(401);
   });
 
   it("rejects JSON text sent as text/plain with a clear 400 instead of undefined-field errors", async () => {
     const { app: a, db } = app();
-    const res = await request(a).post("/api/admin/auth/login").set("Content-Type", "text/plain").send(body);
+    const res = await request(a).post("/api/admin/auth/login").set("Origin", PORTAL).set("Content-Type", "text/plain").send(body);
     expect(res.status).toBe(400);
     expect(res.body.error).toMatchObject({ code: "MALFORMED_REQUEST", message: "Content-Type must be application/json" });
     expect(db.adminUser.findUnique).not.toHaveBeenCalled();
@@ -56,6 +58,7 @@ describe("admin login request body handling", () => {
   it("rejects form-encoded credentials the same way", async () => {
     const res = await request(app().app)
       .post("/api/admin/auth/login")
+      .set("Origin", PORTAL)
       .type("form")
       .send({ email: "admin@example.com", password: "x".repeat(12) });
     expect(res.status).toBe(400);
@@ -63,11 +66,12 @@ describe("admin login request body handling", () => {
   });
 
   it("keeps strict validation: an empty or incomplete JSON body is still 422", async () => {
-    const empty = await request(app().app).post("/api/admin/auth/login").set("Content-Type", "application/json").send("{}");
+    const empty = await request(app().app).post("/api/admin/auth/login").set("Origin", PORTAL).set("Content-Type", "application/json").send("{}");
     expect(empty.status).toBe(422);
     expect(empty.body.error.code).toBe("VALIDATION_FAILED");
     const extra = await request(app().app)
       .post("/api/admin/auth/login")
+      .set("Origin", PORTAL)
       .set("Content-Type", "application/json")
       .send(JSON.stringify({ email: "admin@example.com", password: "x".repeat(12), role: "ADMIN" }));
     expect(extra.status).toBe(422);
@@ -76,6 +80,7 @@ describe("admin login request body handling", () => {
   it("rejects malformed JSON with 400 and does not leak the body", async () => {
     const res = await request(app().app)
       .post("/api/admin/auth/login")
+      .set("Origin", PORTAL)
       .set("Content-Type", "application/json")
       .send('{"email": "admin@example.com", "password": ');
     expect(res.status).toBe(400);

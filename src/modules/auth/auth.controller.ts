@@ -33,7 +33,12 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
     res.json({ user: principal, ...sessionInfo(cfg, tokens) });
   }) as RequestHandler,
 
-  /** Rotates the refresh token and issues a new access token. Not an access-authenticated route. */
+  /**
+   * Rotates the refresh token and issues a new access token. Not an access-authenticated route.
+   * Cookies are cleared only when the refresh token itself is rejected (401). A transient failure
+   * (database unavailable, 5xx) leaves them in place, so the still-valid refresh token can be
+   * retried instead of forcing a new login.
+   */
   refresh: (async (req, res) => {
     const presented = readCookie(req, REFRESH_COOKIE);
     try {
@@ -42,7 +47,7 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
       setAuthCookies(res, cfg, tokens);
       res.json({ user: tokens.principal, ...sessionInfo(cfg, tokens) });
     } catch (e) {
-      clearAuthCookies(res, cfg);
+      if (e instanceof AppError && e.code === "UNAUTHENTICATED") clearAuthCookies(res, cfg);
       throw e;
     }
   }) as RequestHandler,

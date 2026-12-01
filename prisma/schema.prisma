@@ -205,8 +205,8 @@ model InvoiceSeries {
   fyCode       String       @map("fy_code") @db.Char(4)
   fyStart      DateTime     @map("fy_start") @db.Date
   fyEnd        DateTime     @map("fy_end") @db.Date
-  /// Full prefix including separators, e.g. "EFIQ/2627/".
-  prefix       String
+  /// Full prefix including separators, e.g. "EFIQ/2627/". Unique: one shared series per prefix (v1.4).
+  prefix       String       @unique
   padWidth     Int          @default(5) @map("pad_width")
   nextNumber   Int          @default(1) @map("next_number")
   maxNumber    Int          @default(99999) @map("max_number")

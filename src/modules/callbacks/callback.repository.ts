@@ -33,16 +33,22 @@ export function loadCallbackForDelivery(db: Db, id: string) {
   });
 }
 
-export function recordAttempt(
+/**
+ * Records one delivery attempt. The attempt row is always written (complete history), but the
+ * callback's status only moves while it is still PENDING: two deliveries of the same callback
+ * can overlap (recovery re-publication, manual replay), and a slower failing attempt must not
+ * turn a DELIVERED callback back into PENDING or FAILED. Returns whether the status changed.
+ */
+export async function recordAttempt(
   db: Db,
   callbackId: string,
   attempt: { attemptNo: number; url: string; statusCode: number | null; error: string | null; durationMs: number },
   outcome: { status: "PENDING" | "DELIVERED" | "FAILED" },
-) {
-  return db.$transaction([
+): Promise<boolean> {
+  const [, updated] = await db.$transaction([
     db.callbackAttempt.create({ data: { callbackId, ...attempt } }),
-    db.callback.update({
-      where: { id: callbackId },
+    db.callback.updateMany({
+      where: { id: callbackId, status: "PENDING" },
       data: {
         attempts: { increment: 1 },
         status: outcome.status,
@@ -52,4 +58,5 @@ export function recordAttempt(
       },
     }),
   ]);
+  return updated.count === 1;
 }

@@ -1,11 +1,12 @@
 import { createServer } from "node:http";
-import { createS3Client } from "../infrastructure/aws/s3.client";
-import { createPrisma } from "../infrastructure/database/prisma";
+import { createPrisma, recordDbPoolGauges } from "../infrastructure/database/prisma";
 import { createLogger } from "../infrastructure/monitoring/logger";
+import { metrics, startMetricsReporter } from "../infrastructure/monitoring/metrics";
 import { captureError, flushSentry, initSentry } from "../infrastructure/monitoring/sentry";
 import { closeQueues, createQueues } from "../infrastructure/queues/queue.registry";
 import { createRedis, RedisKeyValueStore } from "../infrastructure/redis/redis";
-import { S3DocumentStorage } from "../modules/storage/s3.service";
+import { configurePasswordHashing } from "../modules/auth/password.service";
+import { createDocumentStorage } from "../modules/storage/storage.factory";
 import { loadEnv } from "../shared/config/env";
 import { SecretCipher } from "../shared/security/encryption";
 import { createApp } from "./app";
@@ -14,6 +15,7 @@ async function main() {
   const env = loadEnv();
   const logger = createLogger(env.LOG_LEVEL, "api");
   initSentry(env.SENTRY_DSN, env.APP_ENV, "api");
+  configurePasswordHashing({ maxConcurrent: env.ADMIN_PASSWORD_HASH_CONCURRENCY, maxQueued: env.ADMIN_PASSWORD_HASH_QUEUE });
 
   const db = createPrisma(env.DATABASE_URL, env.DB_POOL_MAX);
   const redis = createRedis(env.REDIS_URL, { name: "sb-api" });
@@ -28,7 +30,7 @@ async function main() {
     kv: new RedisKeyValueStore(redis),
     cipher: new SecretCipher(env.INTEGRATION_SECRET_KEY),
     logger,
-    storage: new S3DocumentStorage(createS3Client(env.AWS_REGION), { bucket: env.S3_INVOICES_BUCKET, sse: env.S3_SSE, kmsKeyId: env.S3_KMS_KEY_ID }),
+    storage: createDocumentStorage(env),
     callbackPolicy: { privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES },
     queues,
   });
@@ -38,6 +40,14 @@ async function main() {
   server.headersTimeout = 66_000;
   server.requestTimeout = 30_000;
   server.listen(env.PORT, "::", () => logger.info({ port: env.PORT, appEnv: env.APP_ENV }, "api listening"));
+  const reporter = startMetricsReporter({
+    logger,
+    intervalMs: env.METRICS_LOG_INTERVAL_MS,
+    collect: async () => {
+      recordDbPoolGauges(db, { process: "api" });
+      metrics.gauge("redis_ready", redis.status === "ready" ? 1 : 0);
+    },
+  });
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -48,7 +58,7 @@ async function main() {
     server.close();
     server.closeIdleConnections();
     await new Promise<void>((resolve) => server.on("close", () => resolve()));
-    await Promise.allSettled([closeQueues(queues), db.$disconnect()]);
+    await Promise.allSettled([closeQueues(queues), db.$disconnect(), reporter.stop()]);
     redis.disconnect();
     queueRedis.disconnect();
     await flushSentry();

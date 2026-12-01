@@ -60,7 +60,3 @@ export async function outboxLagSeconds(db: Db): Promise<number> {
     SELECT EXTRACT(EPOCH FROM (now() - min("created_at")))::float8 AS lag FROM "outbox" WHERE "status" = 'PENDING'`;
   return Math.max(0, Math.round(rows[0]?.lag ?? 0));
 }
-
-export function hasPendingOutbox(db: Db | Tx, aggregateId: string, kind: OutboxKind) {
-  return db.outbox.count({ where: { aggregateId, kind, status: "PENDING" } }).then((n) => n > 0);
-}

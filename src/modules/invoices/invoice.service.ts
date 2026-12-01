@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Prisma } from "../../generated/prisma/client";
 import type { Db } from "../../infrastructure/database/prisma";
 import { isUniqueViolation, withTransaction, type Tx } from "../../infrastructure/database/transaction";
+import { metrics } from "../../infrastructure/monitoring/metrics";
 import { IDEMPOTENCY_KEY_PATTERN } from "../../shared/config/constants";
 import { AppError, isAppError } from "../../shared/errors/app.error";
 import { parseMoney } from "../../shared/utils/money";
@@ -132,8 +133,9 @@ function invoiceData(
  * No network I/O happens inside the transaction.
  */
 export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, now = new Date()): Promise<ProcessOutcome> {
+  let lockedAt: number | undefined;
   try {
-    return await withTransaction(
+    const outcome = await withTransaction<ProcessOutcome>(
       deps.db,
       async (tx) => {
         const event = await lockEvent(tx, eventId);
@@ -164,6 +166,7 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
         }
 
         const alloc = await allocateNumber(tx, integration.supplierId, "INVOICE", financialYearOf(now), deps.invoicePrefix);
+        lockedAt = alloc.lockedAt;
         const branding = { integrationCode: integration.code, integrationName: integration.name, ...(integration.branding as object) };
         const invoice = await tx.invoice.create({
           data: invoiceData(calc, alloc, {
@@ -206,12 +209,19 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
           action: "INVOICE_ISSUED",
           entityType: "invoice",
           entityId: invoice.id,
+          requestId: event.request_id,
           details: { number: invoice.number, eventId, integration: integration.code, total: calc.totalAmount.toString() },
         });
-        return { kind: "ISSUED", documentId: invoice.id, number: invoice.number };
+        return { kind: "ISSUED", documentId: invoice.id, number: invoice.number } as ProcessOutcome;
       },
-      { timeoutMs: 15_000 },
+      { timeoutMs: 15_000, name: "issue_invoice" },
     );
+    if (outcome.kind === "ISSUED") {
+      metrics.inc("invoices_issued_total");
+      // Series row lock is held from grant until commit: this bounds per-series throughput.
+      if (lockedAt !== undefined) metrics.observe("series_lock_hold_ms", performance.now() - lockedAt, { doc: "INVOICE" });
+    }
+    return outcome;
   } catch (e) {
     if (e instanceof z.ZodError) return failEvent(deps.db, eventId, "VALIDATION_FAILED", "Stored payload failed validation");
     if (isAppError(e) && !e.retryable) return failEvent(deps.db, eventId, e.code, e.message);
@@ -246,7 +256,7 @@ export async function failEvent(db: Db, eventId: string, code: string, message: 
         error_code: code,
       });
     }
-    await audit(tx, { actorType: "SYSTEM", action: "EVENT_FAILED", entityType: "integration_event", entityId: eventId, details: { code } });
+    await audit(tx, { actorType: "SYSTEM", action: "EVENT_FAILED", entityType: "integration_event", entityId: eventId, details: { code }, requestId: event.request_id });
   });
   return { kind: "FAILED", code };
 }

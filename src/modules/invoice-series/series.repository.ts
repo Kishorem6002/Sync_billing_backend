@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { DocumentType } from "../../generated/prisma/enums";
 import type { Tx } from "../../infrastructure/database/transaction";
+import { isUniqueViolation } from "../../infrastructure/database/transaction";
+import { metrics } from "../../infrastructure/monitoring/metrics";
+import { AppError } from "../../shared/errors/app.error";
 import type { FinancialYear } from "../../shared/utils/time";
 
 export interface LockedSeries {
@@ -11,6 +14,8 @@ export interface LockedSeries {
   max_number: number;
   status: "ACTIVE" | "CLOSED";
   fy_code: string;
+  /** performance.now() when the row lock was granted (instrumentation only). */
+  locked_at?: number;
 }
 
 /**
@@ -19,16 +24,31 @@ export interface LockedSeries {
  * on this lock, which is what makes numbering gapless and consecutive.
  */
 export async function lockSeries(tx: Tx, supplierId: string, documentType: DocumentType, fy: FinancialYear, prefix: string): Promise<LockedSeries> {
-  await tx.$executeRaw`
-    INSERT INTO "invoice_series" ("id", "supplier_id", "document_type", "fy_code", "fy_start", "fy_end", "prefix")
-    VALUES (${randomUUID()}::uuid, ${supplierId}::uuid, ${documentType}::"DocumentType", ${fy.code}, ${fy.start}::date, ${fy.end}::date, ${prefix})
-    ON CONFLICT ("supplier_id", "document_type", "fy_code") DO NOTHING`;
+  try {
+    await tx.$executeRaw`
+      INSERT INTO "invoice_series" ("id", "supplier_id", "document_type", "fy_code", "fy_start", "fy_end", "prefix")
+      VALUES (${randomUUID()}::uuid, ${supplierId}::uuid, ${documentType}::"DocumentType", ${fy.code}, ${fy.start}::date, ${fy.end}::date, ${prefix})
+      ON CONFLICT ("supplier_id", "document_type", "fy_code") DO NOTHING`;
+  } catch (e) {
+    // The only other unique key on invoice_series is the prefix (design record v1.4: ONE shared
+    // series per prefix and FY). A second supplier must never open a parallel counter that would
+    // hand out the same "EFIQ/2627/NNNNN" numbers; this is a configuration error, not retryable.
+    if (isUniqueViolation(e)) {
+      metrics.inc("series_conflict_total", { doc: documentType });
+      throw new AppError("SERIES_CONFLICT", `Series prefix ${prefix} already belongs to another supplier's series`);
+    }
+    throw e;
+  }
+  // The wait measured here is time spent queued behind other issuers of the same series.
+  const waitStarted = performance.now();
   const rows = await tx.$queryRaw<LockedSeries[]>`
     SELECT "id", "prefix", "pad_width", "next_number", "max_number", "status", "fy_code"
       FROM "invoice_series"
      WHERE "supplier_id" = ${supplierId}::uuid AND "document_type" = ${documentType}::"DocumentType" AND "fy_code" = ${fy.code}
        FOR UPDATE`;
-  return rows[0]!;
+  const lockedAt = performance.now();
+  metrics.observe("series_lock_wait_ms", lockedAt - waitStarted, { doc: documentType });
+  return { ...rows[0]!, locked_at: lockedAt };
 }
 
 export async function lockSeriesById(

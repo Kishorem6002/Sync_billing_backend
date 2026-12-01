@@ -83,16 +83,28 @@ The admin portal uses two JWTs in HttpOnly cookies. There are no server-side ses
 | Claims | `sub iss aud iat exp jti role=ADMIN fam token_use=access` | `sub iss aud iat exp jti fam token_use=refresh` |
 | Stored server-side | nothing | a SHA-256 hash in `admin_refresh_token` (never the JWT) |
 
-Both cookies are `HttpOnly; SameSite=Strict`, are `Secure` when `NODE_ENV=production`, and are host-only unless `ADMIN_AUTH_COOKIE_DOMAIN` is set. Tokens are never sent in JSON, URLs or the `Authorization` header.
+Both cookies are `HttpOnly; SameSite=Strict`, are `Secure` when `NODE_ENV=production`, and are host-only (no `Domain`) on `PUBLIC_HOST`. `ADMIN_AUTH_COOKIE_DOMAIN` is refused at startup when `NODE_ENV=production`. Tokens are never sent in JSON, URLs or the `Authorization` header.
+
+**Deployment domains.** The portal and the API must be the **same site** (same registrable domain). Only then does the browser attach `SameSite=Strict` cookies to the portal's credentialed `fetch` to the API. Startup validation enforces this when `NODE_ENV=production`:
+
+| Environment | Portal (`CORS_ORIGIN`) | API (`PUBLIC_HOST`) | `NODE_ENV` / `APP_ENV` |
+|---|---|---|---|
+| Production | `https://billing-admin.efiqone.com` | `billing.efiqone.com` | `production` / `production` |
+| Staging | `https://staging-admin.efiqone.com` | `staging-billing.efiqone.com` | `production` / `staging` |
+
+`CORS_ORIGIN` must be an exact origin (https, no path, no trailing slash, no wildcard). A portal served from a Netlify preview (`*.netlify.app`) is a different site from `efiqone.com`. It cannot use these cookies and is rejected as `CORS_ORIGIN`. Staging and production must use different `JWT_*` secrets, issuer and audience.
 
 **Every request** to a protected route verifies the access JWT: fixed algorithm, signature, `iss`, `aud`, `exp`, the required claims and `role=ADMIN`. It then checks in PostgreSQL that the admin is still `ACTIVE` and that the token family (`fam`) is not revoked. So logout, password reset, disabling an account and reuse detection all take effect immediately, without waiting 15 minutes.
 
 **Refresh** (`POST /api/admin/auth/refresh`) works like this:
 - It atomically claims the presented refresh token with a single conditional `UPDATE`, then issues a new refresh and access token in the same family.
 - Presenting a token that was already rotated is treated as theft. The whole family is revoked and `ADMIN_REFRESH_TOKEN_REUSE_DETECTED` is audited.
-- If several refreshes with the same token arrive at once, exactly one rotates it. The rest count as reuse, so the family is revoked. The portal must therefore run **one refresh at a time** (see the contract below).
+- **Concurrency grace** (`JWT_REFRESH_REUSE_GRACE_SECONDS`, default 10, 0 = off) is the one exception. If the presented token is the **immediate predecessor** of the family's current token, was rotated at most that many seconds ago, and the current token is still active, the response carries **the same current refresh token** with no revocation. A fresh access token is still minted. This is audited as `ADMIN_REFRESH_TOKEN_GRACE_REUSE`. It covers concurrent refreshes (tabs, replicas) and a retry after a lost response. No new branch is ever created. See ADR-34 for the security trade-off.
+- A refresh that fails for a non-authentication reason (5xx) leaves the cookies in place, so it can be retried.
 
-**CSRF:** `csrfToken = HMAC(key derived from JWT_ACCESS_SECRET, family id)`. It is returned by login, refresh and `/me`, and must be echoed in `X-CSRF-Token` on every state-changing request. A foreign `Origin` is rejected on every POST, PATCH and PUT, including login, refresh and logout.
+**CSRF:** `csrfToken = HMAC(key derived from JWT_ACCESS_SECRET, family id)`. It is returned by login, refresh and `/me`, and must be echoed in `X-CSRF-Token` on every state-changing request. A foreign `Origin` is rejected on every POST, PATCH and PUT.
+
+**Origin on login, refresh and logout:** these three cookie-authenticated endpoints require an `Origin` header exactly equal to `CORS_ORIGIN`. A **missing** Origin or `Origin: null` is rejected with 403 `CSRF_INVALID`. Browsers always send Origin on these requests. API tools (Thunder Client, curl) must add `Origin: <CORS_ORIGIN>` themselves. That header is not a credential (they still need the password or refresh cookie), so no separate non-browser authentication path exists or is needed. Integrations use HMAC on `/api/v1/integrations/*`, and password resets use the CLI.
 
 **Logout** (`POST /api/admin/auth/logout`) revokes the current family and clears both cookies. It needs the CSRF token whenever there is a session to revoke, and it still works after the access token has expired. Expired refresh-token rows are deleted by the worker's hourly sweep.
 
@@ -100,16 +112,16 @@ Both cookies are `HttpOnly; SameSite=Strict`, are `Secure` when `NODE_ENV=produc
 
 | Call | Request | Success | Failure |
 |---|---|---|---|
-| Login | `POST /api/admin/auth/login`, JSON `{email,password}` | 200 `{user, csrfToken, accessTokenExpiresAt, refreshTokenExpiresAt}` + both cookies | 401 bad credentials or disabled, 423 locked, 422 invalid body, 403 foreign Origin |
-| Refresh | `POST /api/admin/auth/refresh`, no body | 200, same body as login, new cookies | 401 (cookies cleared): missing, expired, revoked or reused |
-| Logout | `POST /api/admin/auth/logout` + `X-CSRF-Token` | 204, cookies cleared | 403 missing or wrong CSRF token |
+| Login | `POST /api/admin/auth/login`, JSON `{email,password}` | 200 `{user, csrfToken, accessTokenExpiresAt, refreshTokenExpiresAt}` + both cookies | 401 bad credentials or disabled, 423 locked, 422 invalid body, 403 missing or foreign Origin |
+| Refresh | `POST /api/admin/auth/refresh`, no body | 200, same body as login, new cookies | 401 (cookies cleared): missing, expired, revoked or reused. 403 missing or foreign Origin. 5xx: cookies kept, retry later |
+| Logout | `POST /api/admin/auth/logout` + `X-CSRF-Token` | 204, cookies cleared | 403 missing or wrong CSRF token, or missing or foreign Origin |
 | Profile | `GET /api/admin/me` | 200 `{user, csrfToken}` | 401 |
 | Anything else | cookie + `X-CSRF-Token` on POST/PATCH/PUT | as before | 401 not authenticated, 403 CSRF or role |
 
 What the portal must do:
 - Send every request with `credentials: "include"`.
 - Keep `csrfToken` in memory only, never in `localStorage`. On page load, call `/me`. If that returns 401, call refresh once, which also returns `csrfToken`.
-- On any 401 from a protected route, call refresh **once** and retry the request. Share one in-flight refresh promise across the tab (single-flight), and coordinate tabs with `navigator.locks.request("sb-refresh", …)`, so two refreshes never race. If refresh returns 401, go to the login page.
+- On any 401 from a protected route, call refresh **once** and retry the request. Share one in-flight refresh promise across the tab (single-flight), and coordinate tabs with `navigator.locks.request("sb-refresh", …)`. Correctness does **not** depend on this: the backend's concurrency grace handles races. Single-flight just avoids needless requests. If refresh returns 401, go to the login page. If it returns 5xx or a network error, retry once after a short delay: within the grace window, a retry after a lost response gets the same session back.
 - Optionally refresh shortly before `accessTokenExpiresAt`.
 
 ## Tests
@@ -120,6 +132,8 @@ What the portal must do:
 | `npm run test:db` | `.env.test` with `TEST_DATABASE_URL=postgresql://…/sync_billing_test` |
 | BullMQ/Redis test | `TEST_REDIS_URL` (set in CI) |
 | `npm run bench:numbering -- 2000 16` | same test DB (**truncates it**) |
+
+For a **full** run (nothing skipped), set both `TEST_DATABASE_URL` and `TEST_REDIS_URL` to disposable services, never the development ones. `tests/concurrency/refresh-token.concurrency.test.ts` also spawns child Node processes (via `tsx`) against the same test database.
 
 The test database is **dropped and re-migrated** on every run. Setup refuses to run against any database whose name does not contain `test`. Concurrency tests run only against real PostgreSQL.
 
