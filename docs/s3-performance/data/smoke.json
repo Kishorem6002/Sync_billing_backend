@@ -1,0 +1,1027 @@
+{
+ "label": "smoke",
+ "plan": "smoke",
+ "passes": 1,
+ "done": true,
+ "source": "MEASURED from developer workstation to AWS ap-south-1 (not a production network path)",
+ "started": "2026-12-01T08:51:27.299Z",
+ "finished": "2026-12-01T08:52:41.234Z",
+ "env": {
+  "platform": "win32 10.0.26300",
+  "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+  "logicalCpus": 12,
+  "totalRamMb": 16088,
+  "freeRamMbAtStart": 2601,
+  "node": "v22.20.0",
+  "cgroup": {
+   "available": false
+  },
+  "region": "ap-south-1",
+  "sse": "AES256",
+  "s3MaxAttempts": 3,
+  "s3RequestTimeoutMs": 20000
+ },
+ "memAtStart": {
+  "rssMb": 108.1,
+  "heapUsedMb": 22,
+  "heapTotalMb": 32,
+  "externalMb": 4.1,
+  "arrayBuffersMb": 0.1
+ },
+ "memAtEnd": {
+  "rssMb": 105.2,
+  "heapUsedMb": 20.5,
+  "heapTotalMb": 23.9,
+  "externalMb": 4.9,
+  "arrayBuffersMb": 0.1
+ },
+ "prefix": "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7",
+ "results": [
+  {
+   "size": "80B",
+   "bytes": 80,
+   "concurrency": 1,
+   "pass": 1,
+   "upload": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 422,
+     "p95": 454.8,
+     "p99": 454.8,
+     "max": 454.8,
+     "mean": 383.4
+    },
+    "wallMs": 1151,
+    "throughputMBps": 0,
+    "reqPerSec": 2.61,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 1152,
+     "nodePeak": {
+      "rssMb": 113.8,
+      "heapUsedMb": 18.7,
+      "heapTotalMb": 35.9,
+      "externalMb": 4.1,
+      "arrayBuffersMb": 0.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.48,
+      "p95Ms": 16.89,
+      "p99Ms": 26.44,
+      "maxMs": 65.57
+     },
+     "cpuPercent": 5.5
+    },
+    "extra": {
+     "appHashMs": {
+      "n": 3,
+      "p50": 0.1,
+      "p95": 0.2,
+      "p99": 0.2,
+      "max": 0.2,
+      "mean": 0.1
+     },
+     "putMs": {
+      "n": 3,
+      "p50": 421.9,
+      "p95": 454,
+      "p99": 454,
+      "max": 454,
+      "mean": 383
+     }
+    }
+   },
+   "download": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 113.7,
+     "p95": 252.2,
+     "p99": 252.2,
+     "max": 252.2,
+     "mean": 151.6
+    },
+    "wallMs": 455,
+    "throughputMBps": 0,
+    "reqPerSec": 6.59,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 455,
+     "nodePeak": {
+      "rssMb": 114.4,
+      "heapUsedMb": 18.7,
+      "heapTotalMb": 36.4,
+      "externalMb": 4.1,
+      "arrayBuffersMb": 0
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.48,
+      "p95Ms": 16.61,
+      "p99Ms": 22.02,
+      "maxMs": 22.02
+     },
+     "cpuPercent": 6.8
+    },
+    "extra": {
+     "bodyStreamMs": {
+      "n": 3,
+      "p50": 2.2,
+      "p95": 3.1,
+      "p99": 3.1,
+      "max": 3.1,
+      "mean": 2.1
+     }
+    }
+   },
+   "presign": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 381.9,
+     "p95": 393.1,
+     "p99": 393.1,
+     "max": 393.1,
+     "mean": 283.7
+    },
+    "wallMs": 851,
+    "throughputMBps": 0,
+    "reqPerSec": 3.52,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 851,
+     "nodePeak": {
+      "rssMb": 123.1,
+      "heapUsedMb": 20.7,
+      "heapTotalMb": 37.2,
+      "externalMb": 4.9,
+      "arrayBuffersMb": 0.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.38,
+      "p95Ms": 17.76,
+      "p99Ms": 21.41,
+      "maxMs": 24.07
+     },
+     "cpuPercent": 22
+    },
+    "extra": {
+     "presignMs": {
+      "n": 3,
+      "p50": 4.3,
+      "p95": 8.5,
+      "p99": 8.5,
+      "max": 8.5,
+      "mean": 5.3
+     },
+     "fetchTtfbMs": {
+      "n": 3,
+      "p50": 376.4,
+      "p95": 377.2,
+      "p99": 377.2,
+      "max": 377.2,
+      "mean": 275
+     },
+     "fetchTotalMs": {
+      "n": 3,
+      "p50": 377.6,
+      "p95": 384,
+      "p99": 384,
+      "max": 384,
+      "mean": 278.2
+     }
+    }
+   }
+  },
+  {
+   "size": "80B",
+   "bytes": 80,
+   "concurrency": 5,
+   "pass": 1,
+   "upload": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 183.5,
+     "p95": 271,
+     "p99": 271,
+     "max": 271,
+     "mean": 199.7
+    },
+    "wallMs": 273,
+    "throughputMBps": 0,
+    "reqPerSec": 18.31,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 273,
+     "nodePeak": {
+      "rssMb": 117.9,
+      "heapUsedMb": 21,
+      "heapTotalMb": 37.7,
+      "externalMb": 4.9,
+      "arrayBuffersMb": 0.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 13.78,
+      "p95Ms": 16.42,
+      "p99Ms": 17.12,
+      "maxMs": 17.12
+     },
+     "cpuPercent": 11.7
+    },
+    "extra": {
+     "appHashMs": {
+      "n": 5,
+      "p50": 0,
+      "p95": 0.1,
+      "p99": 0.1,
+      "max": 0.1,
+      "mean": 0
+     },
+     "putMs": {
+      "n": 5,
+      "p50": 183.4,
+      "p95": 271,
+      "p99": 271,
+      "max": 271,
+      "mean": 199.5
+     }
+    }
+   },
+   "download": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 100.5,
+     "p95": 102.7,
+     "p99": 102.7,
+     "max": 102.7,
+     "mean": 100.2
+    },
+    "wallMs": 104,
+    "throughputMBps": 0,
+    "reqPerSec": 48.08,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 104,
+     "nodePeak": {
+      "rssMb": 118.2,
+      "heapUsedMb": 20.7,
+      "heapTotalMb": 38.2,
+      "externalMb": 4.9,
+      "arrayBuffersMb": 0.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 14.97,
+      "p95Ms": 16.13,
+      "p99Ms": 16.13,
+      "maxMs": 16.13
+     },
+     "cpuPercent": 29.8
+    },
+    "extra": {
+     "bodyStreamMs": {
+      "n": 5,
+      "p50": 0.7,
+      "p95": 1.9,
+      "p99": 1.9,
+      "max": 1.9,
+      "mean": 0.8
+     }
+    }
+   },
+   "presign": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 222.1,
+     "p95": 284.4,
+     "p99": 284.4,
+     "max": 284.4,
+     "mean": 220
+    },
+    "wallMs": 285,
+    "throughputMBps": 0,
+    "reqPerSec": 17.56,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 285,
+     "nodePeak": {
+      "rssMb": 115.7,
+      "heapUsedMb": 21.5,
+      "heapTotalMb": 38.2,
+      "externalMb": 4.9,
+      "arrayBuffersMb": 0.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 10.08,
+      "p95Ms": 16.53,
+      "p99Ms": 17.35,
+      "maxMs": 17.35
+     },
+     "cpuPercent": 5.6
+    },
+    "extra": {
+     "presignMs": {
+      "n": 5,
+      "p50": 8.7,
+      "p95": 13,
+      "p99": 13,
+      "max": 13,
+      "mean": 9.6
+     },
+     "fetchTtfbMs": {
+      "n": 5,
+      "p50": 209.7,
+      "p95": 274.8,
+      "p99": 274.8,
+      "max": 274.8,
+      "mean": 209.2
+     },
+     "fetchTotalMs": {
+      "n": 5,
+      "p50": 210.8,
+      "p95": 275.6,
+      "p99": 275.6,
+      "max": 275.6,
+      "mean": 210.4
+     }
+    }
+   }
+  },
+  {
+   "size": "100KB",
+   "bytes": 102400,
+   "concurrency": 1,
+   "pass": 1,
+   "upload": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 185.7,
+     "p95": 200.5,
+     "p99": 200.5,
+     "max": 200.5,
+     "mean": 169.8
+    },
+    "wallMs": 510,
+    "throughputMBps": 0.57,
+    "reqPerSec": 5.89,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 510,
+     "nodePeak": {
+      "rssMb": 112.8,
+      "heapUsedMb": 20.7,
+      "heapTotalMb": 38.2,
+      "externalMb": 5.2,
+      "arrayBuffersMb": 0.4
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.62,
+      "p95Ms": 16.18,
+      "p99Ms": 16.72,
+      "maxMs": 16.72
+     },
+     "cpuPercent": 2.9
+    },
+    "extra": {
+     "appHashMs": {
+      "n": 3,
+      "p50": 0.2,
+      "p95": 0.3,
+      "p99": 0.3,
+      "max": 0.3,
+      "mean": 0.2
+     },
+     "putMs": {
+      "n": 3,
+      "p50": 185.4,
+      "p95": 199.8,
+      "p99": 199.8,
+      "max": 199.8,
+      "mean": 169.4
+     }
+    }
+   },
+   "download": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 205.1,
+     "p95": 582.3,
+     "p99": 582.3,
+     "max": 582.3,
+     "mean": 295.8
+    },
+    "wallMs": 887,
+    "throughputMBps": 0.33,
+    "reqPerSec": 3.38,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 887,
+     "nodePeak": {
+      "rssMb": 113.1,
+      "heapUsedMb": 20.9,
+      "heapTotalMb": 38.4,
+      "externalMb": 5.3,
+      "arrayBuffersMb": 0.5
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.27,
+      "p95Ms": 16.3,
+      "p99Ms": 19.12,
+      "maxMs": 19.51
+     },
+     "cpuPercent": 1.8
+    },
+    "extra": {
+     "bodyStreamMs": {
+      "n": 3,
+      "p50": 32.3,
+      "p95": 501,
+      "p99": 501,
+      "max": 501,
+      "mean": 179.7
+     }
+    }
+   },
+   "presign": {
+    "ops": 3,
+    "ok": 3,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 3,
+     "p50": 862.7,
+     "p95": 1048.5,
+     "p99": 1048.5,
+     "max": 1048.5,
+     "mean": 793.4
+    },
+    "wallMs": 2380,
+    "throughputMBps": 0.12,
+    "reqPerSec": 1.26,
+    "sdkCalls": 3,
+    "httpAttempts": 3,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 2381,
+     "nodePeak": {
+      "rssMb": 114.1,
+      "heapUsedMb": 21.9,
+      "heapTotalMb": 38.9,
+      "externalMb": 5.4,
+      "arrayBuffersMb": 0.6
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.37,
+      "p95Ms": 16.56,
+      "p99Ms": 17.74,
+      "maxMs": 24.94
+     },
+     "cpuPercent": 3.9
+    },
+    "extra": {
+     "presignMs": {
+      "n": 3,
+      "p50": 4.6,
+      "p95": 5.4,
+      "p99": 5.4,
+      "max": 5.4,
+      "mean": 4.4
+     },
+     "fetchTtfbMs": {
+      "n": 3,
+      "p50": 163.1,
+      "p95": 544.8,
+      "p99": 544.8,
+      "max": 544.8,
+      "mean": 266
+     },
+     "fetchTotalMs": {
+      "n": 3,
+      "p50": 857.8,
+      "p95": 1045.3,
+      "p99": 1045.3,
+      "max": 1045.3,
+      "mean": 788.9
+     }
+    }
+   }
+  },
+  {
+   "size": "100KB",
+   "bytes": 102400,
+   "concurrency": 5,
+   "pass": 1,
+   "upload": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 1749.7,
+     "p95": 1940.7,
+     "p99": 1940.7,
+     "max": 1940.7,
+     "mean": 1474.3
+    },
+    "wallMs": 1943,
+    "throughputMBps": 0.25,
+    "reqPerSec": 2.57,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 1943,
+     "nodePeak": {
+      "rssMb": 114.2,
+      "heapUsedMb": 21.1,
+      "heapTotalMb": 24.2,
+      "externalMb": 5.4,
+      "arrayBuffersMb": 0.9
+     },
+     "gc": {
+      "minor": {
+       "count": 2,
+       "ms": 1.4
+      }
+     },
+     "gcTotal": {
+      "count": 2,
+      "ms": 1.4
+     },
+     "eventLoop": {
+      "p50Ms": 15.46,
+      "p95Ms": 16.45,
+      "p99Ms": 17.42,
+      "maxMs": 19.25
+     },
+     "cpuPercent": 4
+    },
+    "extra": {
+     "appHashMs": {
+      "n": 5,
+      "p50": 0.1,
+      "p95": 0.2,
+      "p99": 0.2,
+      "max": 0.2,
+      "mean": 0.2
+     },
+     "putMs": {
+      "n": 5,
+      "p50": 1749.5,
+      "p95": 1940.5,
+      "p99": 1940.5,
+      "max": 1940.5,
+      "mean": 1473.9
+     }
+    }
+   },
+   "download": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 568.7,
+     "p95": 1484,
+     "p99": 1484,
+     "max": 1484,
+     "mean": 734.7
+    },
+    "wallMs": 1485,
+    "throughputMBps": 0.33,
+    "reqPerSec": 3.37,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 1485,
+     "nodePeak": {
+      "rssMb": 114.1,
+      "heapUsedMb": 21.2,
+      "heapTotalMb": 25.2,
+      "externalMb": 5.8,
+      "arrayBuffersMb": 0.9
+     },
+     "gc": {
+      "minor": {
+       "count": 2,
+       "ms": 1.5
+      }
+     },
+     "gcTotal": {
+      "count": 2,
+      "ms": 1.5
+     },
+     "eventLoop": {
+      "p50Ms": 15.28,
+      "p95Ms": 16.23,
+      "p99Ms": 16.65,
+      "maxMs": 21.84
+     },
+     "cpuPercent": 1.1
+    },
+    "extra": {
+     "bodyStreamMs": {
+      "n": 5,
+      "p50": 296,
+      "p95": 1211.7,
+      "p99": 1211.7,
+      "max": 1211.7,
+      "mean": 498
+     }
+    }
+   },
+   "presign": {
+    "ops": 5,
+    "ok": 5,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 5,
+     "p50": 1368.4,
+     "p95": 1474.9,
+     "p99": 1474.9,
+     "max": 1474.9,
+     "mean": 1388.8
+    },
+    "wallMs": 1475,
+    "throughputMBps": 0.33,
+    "reqPerSec": 3.39,
+    "sdkCalls": 5,
+    "httpAttempts": 5,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 1475,
+     "nodePeak": {
+      "rssMb": 114.6,
+      "heapUsedMb": 21.2,
+      "heapTotalMb": 25.4,
+      "externalMb": 5.5,
+      "arrayBuffersMb": 0.7
+     },
+     "gc": {
+      "minor": {
+       "count": 3,
+       "ms": 2.2
+      }
+     },
+     "gcTotal": {
+      "count": 3,
+      "ms": 2.2
+     },
+     "eventLoop": {
+      "p50Ms": 15.32,
+      "p95Ms": 16.32,
+      "p99Ms": 18.68,
+      "maxMs": 22.33
+     },
+     "cpuPercent": 11.7
+    },
+    "extra": {
+     "presignMs": {
+      "n": 5,
+      "p50": 10.7,
+      "p95": 13,
+      "p99": 13,
+      "max": 13,
+      "mean": 10.5
+     },
+     "fetchTtfbMs": {
+      "n": 5,
+      "p50": 959.4,
+      "p95": 977.5,
+      "p99": 977.5,
+      "max": 977.5,
+      "mean": 960.8
+     },
+     "fetchTotalMs": {
+      "n": 5,
+      "p50": 1358.3,
+      "p95": 1461.9,
+      "p99": 1461.9,
+      "max": 1461.9,
+      "mean": 1378.4
+     }
+    }
+   }
+  },
+  {
+   "size": "1MB",
+   "bytes": 1048576,
+   "concurrency": 1,
+   "pass": 1,
+   "upload": {
+    "ops": 2,
+    "ok": 2,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 2,
+     "p50": 384.5,
+     "p95": 384.5,
+     "p99": 384.5,
+     "max": 384.5,
+     "mean": 329.3
+    },
+    "wallMs": 659,
+    "throughputMBps": 3.04,
+    "reqPerSec": 3.04,
+    "sdkCalls": 2,
+    "httpAttempts": 2,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 659,
+     "nodePeak": {
+      "rssMb": 117.3,
+      "heapUsedMb": 21.1,
+      "heapTotalMb": 24.4,
+      "externalMb": 6.9,
+      "arrayBuffersMb": 2.1
+     },
+     "gc": {},
+     "gcTotal": {
+      "count": 0,
+      "ms": 0
+     },
+     "eventLoop": {
+      "p50Ms": 15.55,
+      "p95Ms": 16.61,
+      "p99Ms": 21.64,
+      "maxMs": 21.64
+     },
+     "cpuPercent": 2.4
+    },
+    "extra": {
+     "appHashMs": {
+      "n": 2,
+      "p50": 1.6,
+      "p95": 1.6,
+      "p99": 1.6,
+      "max": 1.6,
+      "mean": 1.6
+     },
+     "putMs": {
+      "n": 2,
+      "p50": 381.9,
+      "p95": 381.9,
+      "p99": 381.9,
+      "max": 381.9,
+      "mean": 326.8
+     }
+    }
+   },
+   "download": {
+    "ops": 2,
+    "ok": 2,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 2,
+     "p50": 29689.1,
+     "p95": 29689.1,
+     "p99": 29689.1,
+     "max": 29689.1,
+     "mean": 21788.4
+    },
+    "wallMs": 43577,
+    "throughputMBps": 0.05,
+    "reqPerSec": 0.05,
+    "sdkCalls": 2,
+    "httpAttempts": 2,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 43577,
+     "nodePeak": {
+      "rssMb": 115.7,
+      "heapUsedMb": 21.3,
+      "heapTotalMb": 25.4,
+      "externalMb": 6.1,
+      "arrayBuffersMb": 1.3
+     },
+     "gc": {
+      "incremental": {
+       "count": 2,
+       "ms": 1.7
+      },
+      "minor": {
+       "count": 3,
+       "ms": 7.2
+      },
+      "major": {
+       "count": 2,
+       "ms": 52.7
+      }
+     },
+     "gcTotal": {
+      "count": 7,
+      "ms": 61.6
+     },
+     "eventLoop": {
+      "p50Ms": 15.46,
+      "p95Ms": 16.52,
+      "p99Ms": 19.1,
+      "maxMs": 47.87
+     },
+     "cpuPercent": 1.3
+    },
+    "extra": {
+     "bodyStreamMs": {
+      "n": 2,
+      "p50": 29532.2,
+      "p95": 29532.2,
+      "p99": 29532.2,
+      "max": 29532.2,
+      "mean": 21551.3
+     }
+    }
+   },
+   "presign": {
+    "ops": 2,
+    "ok": 2,
+    "errors": {},
+    "errorRate": 0,
+    "latencyMs": {
+     "n": 2,
+     "p50": 3345.2,
+     "p95": 3345.2,
+     "p99": 3345.2,
+     "max": 3345.2,
+     "mean": 2947.7
+    },
+    "wallMs": 5895,
+    "throughputMBps": 0.34,
+    "reqPerSec": 0.34,
+    "sdkCalls": 2,
+    "httpAttempts": 2,
+    "retries": 0,
+    "recorder": {
+     "elapsedMs": 5896,
+     "nodePeak": {
+      "rssMb": 107,
+      "heapUsedMb": 21.4,
+      "heapTotalMb": 23.9,
+      "externalMb": 6.2,
+      "arrayBuffersMb": 1.4
+     },
+     "gc": {
+      "minor": {
+       "count": 3,
+       "ms": 1.7
+      }
+     },
+     "gcTotal": {
+      "count": 3,
+      "ms": 1.7
+     },
+     "eventLoop": {
+      "p50Ms": 15.29,
+      "p95Ms": 16.21,
+      "p99Ms": 17.53,
+      "maxMs": 25.85
+     },
+     "cpuPercent": 3.4
+    },
+    "extra": {
+     "presignMs": {
+      "n": 2,
+      "p50": 4.3,
+      "p95": 4.3,
+      "p99": 4.3,
+      "max": 4.3,
+      "mean": 3.4
+     },
+     "fetchTtfbMs": {
+      "n": 2,
+      "p50": 573.1,
+      "p95": 573.1,
+      "p99": 573.1,
+      "max": 573.1,
+      "mean": 488.9
+     },
+     "fetchTotalMs": {
+      "n": 2,
+      "p50": 3340.8,
+      "p95": 3340.8,
+      "p99": 3340.8,
+      "max": 3340.8,
+      "mean": 2944.2
+     }
+    }
+   }
+  }
+ ],
+ "manifest": {
+  "count": 18,
+  "keys": [
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c1/0.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c1/1.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c1/2.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c5/0.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c5/1.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c5/2.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c5/3.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/80B/c5/4.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c1/0.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c1/1.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c1/2.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c5/0.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c5/1.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c5/2.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c5/3.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/100KB/c5/4.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/1MB/c1/0.pdf",
+   "perf-tests/2026-12-01T08-51-27-295Z-dee88dd7/p1/1MB/c1/1.pdf"
+  ]
+ }
+}

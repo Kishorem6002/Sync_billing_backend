@@ -7,12 +7,13 @@ import { adminIntegrationHandlers } from "../../modules/integrations/integration
 import { ADMIN_BODY_LIMIT } from "../../shared/config/constants";
 import type { ApiDeps } from "../../shared/types/deps";
 import { csrfProtection, originCheck, requireAdmin } from "../middleware/authentication.middleware";
-import { requireRole } from "../middleware/authorization.middleware";
+import { ADMIN_ROLES, type Permission } from "../../modules/auth/permissions";
+import { requireAdminPermission, requireRole } from "../middleware/authorization.middleware";
 import { clientIp, rateLimit } from "../middleware/rate-limit.middleware";
 
 /**
  * /api/admin: CORS (portal only) -> JSON -> rate limit -> [public auth routes] ->
- * access JWT -> CSRF -> ADMIN role -> everything else.
+ * access JWT -> CSRF -> known portal role -> per-route permission -> handler.
  */
 export function adminRoutes(deps: ApiDeps): Router {
   const r = Router();
@@ -44,58 +45,67 @@ export function adminRoutes(deps: ApiDeps): Router {
 
   r.use(requireAdmin(deps, cfg));
   r.use(csrfProtection(deps.env.CORS_ORIGIN, cfg));
-  // Single administrative role: every route below requires ADMIN (router-level, fail-closed).
-  r.use(requireRole("ADMIN"));
-
-  r.get("/me", auth.me);
+  // Authenticated portal user with a known role (fail-closed); each route below then requires
+  // one explicit permission from the matrix in modules/auth/permissions.ts (deny by default).
+  r.use(requireRole(...ADMIN_ROLES));
 
   const i = adminIntegrationHandlers(deps);
   const a = adminHandlers(deps);
+  const can = (p: Permission) => requireAdminPermission(deps.db, p);
+
+  r.get("/me", can("session:read"), auth.me);
 
   // Integrations, API keys and webhook secrets.
-  r.get("/integrations", i.list);
-  r.post("/integrations", i.create);
-  r.get("/integrations/:id", i.get);
-  r.patch("/integrations/:id", i.update);
-  r.post("/integrations/:id/status", i.setStatus);
-  r.post("/integrations/:id/keys/rotate", i.rotateKey);
-  r.post("/integrations/:id/keys/:keyId/revoke", i.revokeKey);
-  r.post("/integrations/:id/webhook-secret/rotate", i.rotateWebhookSecret);
+  r.get("/integrations", can("integrations:read"), i.list);
+  r.post("/integrations", can("integrations:manage"), i.create);
+  r.get("/integrations/:id", can("integrations:read"), i.get);
+  r.patch("/integrations/:id", can("integrations:manage"), i.update);
+  r.post("/integrations/:id/status", can("integrations:manage"), i.setStatus);
+  r.post("/integrations/:id/keys/rotate", can("integrations:manage"), i.rotateKey);
+  r.post("/integrations/:id/keys/:keyId/revoke", can("integrations:manage"), i.revokeKey);
+  r.post("/integrations/:id/webhook-secret/rotate", can("integrations:manage"), i.rotateWebhookSecret);
 
-  // Admin users.
-  r.get("/users", auth.listUsers);
-  r.post("/users", auth.createUser);
-  r.post("/users/:id/status", auth.setUserStatus);
+  // Portal users and roles.
+  r.get("/users", can("users:read"), auth.listUsers);
+  r.post("/users", can("users:manage"), auth.createUser);
+  r.post("/users/:id/status", can("users:manage"), auth.setUserStatus);
+  r.post("/users/:id/role", can("users:manage"), auth.setUserRole);
 
   // Suppliers and GST catalogue.
-  r.get("/suppliers", a.listSuppliers);
-  r.post("/suppliers", a.createSupplier);
-  r.put("/suppliers/:id", a.updateSupplier);
-  r.get("/products", a.listProducts);
-  r.post("/products", a.createProduct);
-  r.patch("/products/:id", a.updateProduct);
+  r.get("/suppliers", can("catalog:read"), a.listSuppliers);
+  r.post("/suppliers", can("catalog:manage"), a.createSupplier);
+  r.put("/suppliers/:id", can("catalog:manage"), a.updateSupplier);
+  r.get("/products", can("catalog:read"), a.listProducts);
+  r.post("/products", can("catalog:manage"), a.createProduct);
+  r.patch("/products/:id", can("catalog:manage"), a.updateProduct);
 
-  // Series, register, reservations, invoices, credit notes, documents.
-  r.get("/series", a.listSeries);
-  r.get("/series/:id/register", a.register);
-  r.post("/reservations", a.createReservation);
-  r.post("/reservations/:id/use", a.useReservation);
-  r.post("/reservations/:id/void", a.voidReservation);
-  r.get("/invoices", a.listInvoices);
-  r.get("/invoices/:id", a.getInvoice);
-  r.post("/invoices/:id/cancel", a.cancelInvoice);
-  r.post("/invoices/:id/credit-notes", a.creditInvoice);
-  r.get("/invoices/:id/document", a.invoiceDocument);
-  r.get("/credit-notes/:id/document", a.creditNoteDocument);
-  r.post("/documents/:id/regenerate", a.regenerateDocument);
+  // Series, register, reservations.
+  r.get("/series", can("series:read"), a.listSeries);
+  r.get("/series/:id/register", can("series:read"), a.register);
+  r.post("/reservations", can("reservations:manage"), a.createReservation);
+  r.post("/reservations/:id/use", can("reservations:manage"), a.useReservation);
+  r.post("/reservations/:id/void", can("reservations:manage"), a.voidReservation);
+
+  // Invoices, credit notes and documents.
+  r.get("/invoices", can("invoices:read"), a.listInvoices);
+  r.get("/invoices/:id", can("invoices:read"), a.getInvoice);
+  r.get("/invoices/:id/history", can("invoices:read"), a.invoiceHistory);
+  r.post("/invoices/:id/cancel", can("invoices:cancel"), a.cancelInvoice);
+  r.post("/invoices/:id/credit-notes", can("credit_notes:issue"), a.creditInvoice);
+  r.get("/invoices/:id/document", can("documents:download"), a.invoiceDocument);
+  r.get("/credit-notes/:id/document", can("documents:download"), a.creditNoteDocument);
+  r.post("/documents/:id/regenerate", can("documents:regenerate"), a.regenerateDocument);
+
+  // Revenue analytics.
+  r.get("/analytics/revenue", can("analytics:read"), a.revenue);
 
   // Events, callbacks, audit and metrics.
-  r.get("/events", a.listEvents);
-  r.post("/events/:id/replay", a.replayEvent);
-  r.get("/callbacks", a.listCallbacks);
-  r.get("/callbacks/:id", a.getCallback);
-  r.post("/callbacks/:id/replay", a.replayCallback);
-  r.get("/audit", a.listAudit);
-  r.get("/metrics", a.metrics);
+  r.get("/events", can("operations:read"), a.listEvents);
+  r.post("/events/:id/replay", can("operations:replay"), a.replayEvent);
+  r.get("/callbacks", can("operations:read"), a.listCallbacks);
+  r.get("/callbacks/:id", can("operations:read"), a.getCallback);
+  r.post("/callbacks/:id/replay", can("operations:replay"), a.replayCallback);
+  r.get("/audit", can("audit:read"), a.listAudit);
+  r.get("/metrics", can("operations:read"), a.metrics);
   return r;
 }

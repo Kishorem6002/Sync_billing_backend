@@ -24,10 +24,16 @@ export async function listInvoicesPage(
     status?: "ISSUED" | "CANCELLED";
     documentStatus?: "PENDING" | "GENERATED" | "FAILED";
     number?: string;
+    from?: string;
+    to?: string;
   },
 ) {
+  if (q.from && q.to && q.from > q.to) throw new AppError("VALIDATION_FAILED", "from must not be after to");
   const where: Prisma.InvoiceWhereInput = {
     ...afterCursor("issuedAt", decodeCursor(q.cursor)),
+    ...((q.from || q.to) && {
+      invoiceDate: { ...(q.from && { gte: new Date(`${q.from}T00:00:00Z`) }), ...(q.to && { lte: new Date(`${q.to}T00:00:00Z`) }) },
+    }),
     ...(q.integration && { integration: { code: q.integration } }),
     ...(q.status && { status: q.status }),
     ...(q.documentStatus && { documentStatus: q.documentStatus }),
@@ -110,7 +116,11 @@ export async function invoiceDetail(db: Db, id: string) {
   };
 }
 
-export async function adminDocumentUrl(db: Db, storage: DocumentStorage, ttl: number, id: string, kind: "invoice" | "credit_note") {
+/**
+ * Short-lived presigned link to a generated PDF. Every issued link is audited (who downloaded
+ * which document), because a link can be used by anyone who holds it until it expires.
+ */
+export async function adminDocumentUrl(db: Db, storage: DocumentStorage, ttl: number, id: string, kind: "invoice" | "credit_note", actor?: AdminActor) {
   const doc =
     kind === "invoice"
       ? await db.invoice.findUnique({ where: { id }, select: { number: true, pdfS3Key: true, documentStatus: true } })
@@ -118,7 +128,30 @@ export async function adminDocumentUrl(db: Db, storage: DocumentStorage, ttl: nu
   if (!doc) throw new AppError("NOT_FOUND", "Document not found");
   if (doc.documentStatus !== "GENERATED" || !doc.pdfS3Key) throw new AppError("DOCUMENT_NOT_READY", "The PDF is not ready yet");
   const { url, expiresAt } = await storage.presignedGetUrl(doc.pdfS3Key, `${doc.number}.pdf`, ttl);
+  if (actor) await adminAudit(db, actor, "DOCUMENT_DOWNLOAD_LINK_ISSUED", kind, id, { number: doc.number, ttlSeconds: ttl });
   return { url, expires_at: expiresAt.toISOString() };
+}
+
+/**
+ * Audit history of one invoice and its credit notes, for the invoice screen. Only document
+ * events are returned (never login, integration or user-management entries), and the client IP
+ * is omitted.
+ */
+export async function invoiceHistory(db: Db, id: string, limit: number) {
+  const inv = await db.invoice.findUnique({ where: { id }, select: { id: true, creditNotes: { select: { id: true } } } });
+  if (!inv) throw new AppError("NOT_FOUND", "Invoice not found");
+  const rows = await db.auditLog.findMany({
+    where: {
+      OR: [
+        { entityType: "invoice", entityId: id },
+        ...(inv.creditNotes.length ? [{ entityType: "credit_note", entityId: { in: inv.creditNotes.map((c) => c.id) } }] : []),
+      ],
+    },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: limit,
+    select: { id: true, createdAt: true, actorType: true, actorId: true, action: true, entityType: true, entityId: true, details: true },
+  });
+  return { items: rows.map((r) => ({ ...r, id: r.id.toString() })) };
 }
 
 /** Re-queues PDF generation for a document whose rendering failed. Never re-issues. */

@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DocumentType } from "../../generated/prisma/enums";
 import type { Tx } from "../../infrastructure/database/transaction";
-import { isUniqueViolation } from "../../infrastructure/database/transaction";
 import { metrics } from "../../infrastructure/monitoring/metrics";
 import { AppError } from "../../shared/errors/app.error";
 import type { FinancialYear } from "../../shared/utils/time";
@@ -24,21 +23,14 @@ export interface LockedSeries {
  * on this lock, which is what makes numbering gapless and consecutive.
  */
 export async function lockSeries(tx: Tx, supplierId: string, documentType: DocumentType, fy: FinancialYear, prefix: string): Promise<LockedSeries> {
-  try {
-    await tx.$executeRaw`
-      INSERT INTO "invoice_series" ("id", "supplier_id", "document_type", "fy_code", "fy_start", "fy_end", "prefix")
-      VALUES (${randomUUID()}::uuid, ${supplierId}::uuid, ${documentType}::"DocumentType", ${fy.code}, ${fy.start}::date, ${fy.end}::date, ${prefix})
-      ON CONFLICT ("supplier_id", "document_type", "fy_code") DO NOTHING`;
-  } catch (e) {
-    // The only other unique key on invoice_series is the prefix (design record v1.4: ONE shared
-    // series per prefix and FY). A second supplier must never open a parallel counter that would
-    // hand out the same "EFIQ/2627/NNNNN" numbers; this is a configuration error, not retryable.
-    if (isUniqueViolation(e)) {
-      metrics.inc("series_conflict_total", { doc: documentType });
-      throw new AppError("SERIES_CONFLICT", `Series prefix ${prefix} already belongs to another supplier's series`);
-    }
-    throw e;
-  }
+  // No conflict target: EVERY unique index (the (supplier, type, FY) key and the prefix) is an
+  // arbiter. With a single named target, two transactions creating the same new series at once
+  // (e.g. the first invoices after 1 April on several workers) made the loser fail on the prefix
+  // index instead of waiting and doing nothing; that surfaced as a false SERIES_CONFLICT.
+  await tx.$executeRaw`
+    INSERT INTO "invoice_series" ("id", "supplier_id", "document_type", "fy_code", "fy_start", "fy_end", "prefix")
+    VALUES (${randomUUID()}::uuid, ${supplierId}::uuid, ${documentType}::"DocumentType", ${fy.code}, ${fy.start}::date, ${fy.end}::date, ${prefix})
+    ON CONFLICT DO NOTHING`;
   // The wait measured here is time spent queued behind other issuers of the same series.
   const waitStarted = performance.now();
   const rows = await tx.$queryRaw<LockedSeries[]>`
@@ -46,9 +38,17 @@ export async function lockSeries(tx: Tx, supplierId: string, documentType: Docum
       FROM "invoice_series"
      WHERE "supplier_id" = ${supplierId}::uuid AND "document_type" = ${documentType}::"DocumentType" AND "fy_code" = ${fy.code}
        FOR UPDATE`;
+  if (!rows[0]) {
+    // Nothing was inserted and no series exists for this supplier: the prefix belongs to another
+    // supplier's series (design record v1.4: ONE shared series per prefix and FY). A second
+    // supplier must never open a parallel counter that would hand out the same numbers; this is a
+    // configuration error, not retryable.
+    metrics.inc("series_conflict_total", { doc: documentType });
+    throw new AppError("SERIES_CONFLICT", `Series prefix ${prefix} already belongs to another supplier's series`);
+  }
   const lockedAt = performance.now();
   metrics.observe("series_lock_wait_ms", lockedAt - waitStarted, { doc: documentType });
-  return { ...rows[0]!, locked_at: lockedAt };
+  return { ...rows[0], locked_at: lockedAt };
 }
 
 export async function lockSeriesById(

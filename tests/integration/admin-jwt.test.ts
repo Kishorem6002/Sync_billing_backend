@@ -168,7 +168,7 @@ describe.skipIf(!hasDb)("admin JWT access/refresh lifecycle (PostgreSQL)", () =>
 
     it("rejects an expired refresh token", async () => {
       const id = await adminId();
-      const old = await issueTokensForLogin(db, cfg(), id, Date.now() - (deps.env.JWT_REFRESH_TTL + 60) * 1000);
+      const old = await issueTokensForLogin(db, cfg(), { id, role: "ADMIN" }, Date.now() - (deps.env.JWT_REFRESH_TTL + 60) * 1000);
       expect((await refresh(old.refreshToken)).status).toBe(401);
       await expect(rotateRefreshToken(db, cfg(), old.refreshToken)).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     });
@@ -349,7 +349,7 @@ describe.skipIf(!hasDb)("admin JWT access/refresh lifecycle (PostgreSQL)", () =>
 
     it("rotateRefreshToken reports which callers were served by the grace path", async () => {
       const id = await adminId();
-      const t = await issueTokensForLogin(db, cfg(), id);
+      const t = await issueTokensForLogin(db, cfg(), { id, role: "ADMIN" });
       const a = await rotateRefreshToken(db, cfg(), t.refreshToken);
       const b = await rotateRefreshToken(db, cfg(), t.refreshToken);
       expect([a.graceReplay, b.graceReplay]).toEqual([false, true]);
@@ -429,7 +429,7 @@ describe.skipIf(!hasDb)("admin JWT access/refresh lifecycle (PostgreSQL)", () =>
 
   it("purges refresh-token rows that expired more than a day ago, keeping live ones", async () => {
     const id = await adminId();
-    await issueTokensForLogin(db, cfg(), id, Date.now() - (deps.env.JWT_REFRESH_TTL + 2 * 86_400) * 1000);
+    await issueTokensForLogin(db, cfg(), { id, role: "ADMIN" }, Date.now() - (deps.env.JWT_REFRESH_TTL + 2 * 86_400) * 1000);
     await login();
     expect(await purgeExpiredRefreshTokens(db)).toBe(1);
     expect(await db.adminRefreshToken.count()).toBe(1);

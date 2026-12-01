@@ -10,6 +10,9 @@ export const invoiceListQuery = z.strictObject({
   status: z.enum(["ISSUED", "CANCELLED"]).optional(),
   documentStatus: z.enum(["PENDING", "GENERATED", "FAILED"]).optional(),
   number: z.string().max(20).optional(),
+  /** Invoice date range (inclusive, YYYY-MM-DD). */
+  from: z.iso.date().optional(),
+  to: z.iso.date().optional(),
 });
 
 export const eventListQuery = z.strictObject({
@@ -43,4 +46,5 @@ export const auditQuery = z.strictObject({
 
 export const replayReasonSchema = z.strictObject({ reason: z.string().trim().min(3).max(300) });
 export const cancelSchema = z.strictObject({ reason: z.string().trim().min(3).max(300) });
+export const invoiceHistoryQuery = z.strictObject({ limit });
 export const adminStatusSchema = z.strictObject({ status: z.enum(["ACTIVE", "DISABLED"]) });

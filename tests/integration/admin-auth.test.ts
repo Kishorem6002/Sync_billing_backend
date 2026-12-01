@@ -232,7 +232,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
 
     it("rejects a password under 8 characters and creates nothing", async () => {
       const a = await adminAgent();
-      const res = await create(a, { email: "new@example.com", name: "New", password: SEVEN });
+      const res = await create(a, { email: "new@example.com", name: "New", role: "ADMIN", password: SEVEN });
       expect(res.status).toBe(422);
       expect(res.body.error.code).toBe("VALIDATION_FAILED");
       expect(JSON.stringify(res.body)).not.toContain(SEVEN);
@@ -241,7 +241,7 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
 
     it("accepts an 8-character password, creates an ADMIN with a scrypt hash, and the new account can log in", async () => {
       const a = await adminAgent();
-      const res = await create(a, { email: "new@example.com", name: "New", password: EIGHT });
+      const res = await create(a, { email: "new@example.com", name: "New", role: "ADMIN", password: EIGHT });
       expect(res.status).toBe(201);
       expect(res.body).toMatchObject({ email: "new@example.com", role: "ADMIN", status: "ACTIVE" });
       expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|scrypt|exactly8/);
@@ -258,25 +258,30 @@ describe.skipIf(!hasDb)("single ADMIN: seed, password reset, JWT login, CSRF (Po
       expect(login.status).toBe(200);
     });
 
-    it("rejects FINANCE (or any non-ADMIN role) and creates nothing", async () => {
+    it("requires an explicit known role (no default) and rejects unknown roles; creates nothing", async () => {
       const a = await adminAgent();
-      for (const role of ["FINANCE", "finance", "SUPERADMIN"]) {
-        const res = await create(a, { email: `${role.toLowerCase()}@example.com`, name: role, role, password: "long-enough-password" });
+      for (const role of [undefined, "finance", "admin", "SUPERADMIN", ""]) {
+        const res = await create(a, {
+          email: `r${String(role).toLowerCase()}@example.com`,
+          name: "R",
+          ...(role !== undefined && { role }),
+          password: "long-enough-password",
+        });
         expect(res.status, role).toBe(422);
         expect(res.body.error.code).toBe("VALIDATION_FAILED");
       }
       expect(await db.adminUser.count()).toBe(1);
     });
 
-    it("the database itself has no FINANCE role", async () => {
+    it("the database enforces exactly two roles: ADMIN and FINANCE", async () => {
       const labels = await db.$queryRaw<Array<{ enumlabel: string }>>`
         SELECT e.enumlabel::text AS enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'AdminRole' ORDER BY e.enumsortorder`;
-      expect(labels.map((l) => l.enumlabel)).toEqual(["ADMIN"]);
+      expect(labels.map((l) => l.enumlabel)).toEqual(["ADMIN", "FINANCE"]);
       await expect(
         db.$executeRaw`INSERT INTO "admin_user" (id, email, name, password_hash, role, updated_at)
-          VALUES (gen_random_uuid(), 'fin@example.com', 'Fin', 'x', 'FINANCE', now())`,
+          VALUES (gen_random_uuid(), 'su@example.com', 'Su', 'x', 'SUPERADMIN', now())`,
       ).rejects.toThrow();
-      expect(await db.adminUser.count({ where: { email: "fin@example.com" } })).toBe(0);
+      expect(await db.adminUser.count({ where: { email: "su@example.com" } })).toBe(0);
     });
   });
 

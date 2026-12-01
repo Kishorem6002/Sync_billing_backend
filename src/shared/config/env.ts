@@ -151,6 +151,22 @@ const schema = z
       .string()
       .optional()
       .transform((v) => v || undefined),
+    /**
+     * IAM role every S3 call runs as. The process's AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY are then
+     * used only to call sts:AssumeRole; required in production and staging (see superRefine).
+     */
+    S3_ROLE_ARN: z.preprocess(
+      (v) => (v === "" ? undefined : v),
+      z
+        .string()
+        .regex(/^arn:aws:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/, "must be an IAM role ARN (arn:aws:iam::<12-digit account>:role/<name>)")
+        .optional(),
+    ),
+    /** STS RoleSessionName: appears in CloudTrail as assumed-role/<role>/<this>. */
+    S3_ROLE_SESSION_NAME: z
+      .string()
+      .regex(/^[\w+=,.@-]{2,64}$/, "must be 2-64 characters of [A-Za-z0-9_+=,.@-]")
+      .default("sync-billing"),
     DOCUMENT_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
 
     SENTRY_DSN: z
@@ -272,6 +288,20 @@ const schema = z
       if (e.DOCUMENT_STORAGE_DRIVER !== "s3") {
         ctx.addIssue({ code: "custom", path: ["DOCUMENT_STORAGE_DRIVER"], message: `must be s3 when APP_ENV=${e.APP_ENV}` });
       }
+      // Deployed S3 access must run as the assumed role, never as the IAM user directly.
+      if (!e.S3_ROLE_ARN) {
+        ctx.addIssue({ code: "custom", path: ["S3_ROLE_ARN"], message: `required when APP_ENV=${e.APP_ENV} (S3 access must use the assumed IAM role)` });
+      }
+    }
+    // A presigned URL dies with the temporary credentials that signed it. The SDK replaces role
+    // credentials once they are within 5 minutes of expiry, so a URL signed with them is only
+    // guaranteed to stay valid for 300 s.
+    if (e.S3_ROLE_ARN && e.DOCUMENT_URL_TTL_SECONDS > 300) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DOCUMENT_URL_TTL_SECONDS"],
+        message: "must be at most 300 when S3_ROLE_ARN is set (presigned URLs expire with the role credentials)",
+      });
     }
     if (e.OUTBOX_PUBLISH_TIMEOUT_MS >= e.OUTBOX_LEASE_SECONDS * 1000) {
       ctx.addIssue({ code: "custom", path: ["OUTBOX_PUBLISH_TIMEOUT_MS"], message: "must be shorter than OUTBOX_LEASE_SECONDS" });

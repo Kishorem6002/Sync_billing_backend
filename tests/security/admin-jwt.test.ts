@@ -1,3 +1,4 @@
+import { permissionsOf } from "../../src/modules/auth/permissions";
 import { randomBytes, randomUUID } from "node:crypto";
 import pino from "pino";
 import request from "supertest";
@@ -106,8 +107,14 @@ describe("access vs refresh token separation", () => {
     expect(reason(() => verifyAccessToken(cfg, asAccess))).toBe("claims");
   });
 
-  it("access tokens must carry role ADMIN and a family id", () => {
-    expect(reason(() => verifyAccessToken(cfg, mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "FINANCE" } })))).toBe("claims");
+  it("access tokens must carry a known role (ADMIN or FINANCE) and a family id", () => {
+    expect(() => verifyAccessToken(cfg, mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "FINANCE" } }))).not.toThrow();
+    for (const role of ["SUPERADMIN", "admin", "", 1, null]) {
+      expect(
+        reason(() => verifyAccessToken(cfg, mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role } }))),
+        String(role),
+      ).toBe("claims");
+    }
     expect(reason(() => verifyAccessToken(cfg, mintAccess(cfg, ADMIN_ID, FAMILY, { drop: ["role"] })))).toBe("claims");
     expect(reason(() => verifyAccessToken(cfg, mintAccess(cfg, ADMIN_ID, FAMILY, { drop: ["fam"] })))).toBe("claims");
   });
@@ -255,10 +262,14 @@ describe("admin HTTP authentication (stubbed database)", () => {
     }
   });
 
-  it("a valid access token reaches /me; the response has the safe profile and CSRF token only", async () => {
+  it("a valid access token reaches /me; the response has the safe profile, permissions and CSRF token only", async () => {
     const res = await me(appWith().app, mintAccess(cfg, ADMIN_ID, FAMILY));
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ user: { id: ADMIN_ID, email: "admin@example.com", name: "Admin", role: "ADMIN" }, csrfToken: csrfTokenFor(cfg, FAMILY) });
+    expect(res.body).toEqual({
+      user: { id: ADMIN_ID, email: "admin@example.com", name: "Admin", role: "ADMIN" },
+      permissions: permissionsOf("ADMIN"),
+      csrfToken: csrfTokenFor(cfg, FAMILY),
+    });
   });
 
   it.each([
@@ -274,7 +285,9 @@ describe("admin HTTP authentication (stubbed database)", () => {
     ["missing jti", mintAccess(cfg, ADMIN_ID, FAMILY, { drop: ["jti"] })],
     ["missing exp", mintAccess(cfg, ADMIN_ID, FAMILY, { drop: ["exp"] })],
     ["missing role", mintAccess(cfg, ADMIN_ID, FAMILY, { drop: ["role"] })],
-    ["role FINANCE", mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "FINANCE" } })],
+    ["unknown role", mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "SUPERADMIN" } })],
+    // The account is an ADMIN in the database; a token claiming another role is stale or forged.
+    ["role claim differs from the database role", mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "FINANCE" } })],
     ["refresh token_use", mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { token_use: "refresh" } })],
     ["garbage", "not-a-jwt"],
   ])("rejects an access token: %s -> generic 401", async (_name, token) => {
@@ -289,24 +302,38 @@ describe("admin HTTP authentication (stubbed database)", () => {
     expect((await me(appWith({ familyActive: false }).app, token)).status).toBe(401);
   });
 
-  it("a FINANCE row (legacy data) cannot log in and is forbidden on admin routes even with a forged-valid token", async () => {
+  it("a row with an unknown role cannot log in and no token is accepted for it (fail-closed)", async () => {
     const { app, db } = appWith();
     db.adminUser.findUnique.mockImplementation(async () => ({
       id: ADMIN_ID,
-      email: "f@example.com",
-      name: "F",
-      role: "FINANCE",
+      email: "x@example.com",
+      name: "X",
+      role: "SUPERADMIN",
       status: "ACTIVE",
       passwordHash,
       failedLoginCount: 0,
       lockedUntil: null,
     }));
     const login = await request(app).post("/api/admin/auth/login").set("Origin", env.CORS_ORIGIN).set("Content-Type", "application/json").send(loginBody);
-    expect(login.status).toBe(403);
+    expect(login.status).toBe(401);
     expect(login.headers["set-cookie"]).toBeUndefined();
-    const res = await me(app, mintAccess(cfg, ADMIN_ID, FAMILY));
-    expect(res.status).toBe(403);
-    expect(res.body.error.code).toBe("FORBIDDEN");
+    expect((await me(app, mintAccess(cfg, ADMIN_ID, FAMILY))).status).toBe(401);
+  });
+
+  it("an ADMIN token is rejected once the database role is FINANCE (role change takes effect immediately)", async () => {
+    const { app, db } = appWith();
+    db.adminUser.findUnique.mockImplementation(async () => ({
+      id: ADMIN_ID,
+      email: "a@example.com",
+      name: "A",
+      role: "FINANCE",
+      status: "ACTIVE",
+      passwordHash,
+      failedLoginCount: 0,
+      lockedUntil: null,
+    }));
+    expect((await me(app, mintAccess(cfg, ADMIN_ID, FAMILY))).status).toBe(401);
+    expect((await me(app, mintAccess(cfg, ADMIN_ID, FAMILY, { claims: { role: "FINANCE" } }))).status).toBe(200);
   });
 
   it("CSRF: state-changing requests need the family's token; foreign Origins are rejected", async () => {

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createPrisma, type Db } from "../../src/infrastructure/database/prisma";
-import { withTransaction } from "../../src/infrastructure/database/transaction";
+import { classifyDbError, withTransaction } from "../../src/infrastructure/database/transaction";
 import { acceptEvent } from "../../src/modules/events/event.service";
 import { createIntegration } from "../../src/modules/integrations/integration.service";
 import { allocateNumber } from "../../src/modules/invoice-series/number-allocator.service";
@@ -63,7 +63,23 @@ describe.skipIf(!hasDb)("shared invoice series across applications (PostgreSQL)"
       const app = APPS[i % APPS.length]!;
       events.push({ id: await accept(app), app });
     }
-    const out = await Promise.all(events.map((e, i) => issueInvoiceForEvent(deps(i), e.id, now)));
+    // Like the worker (BullMQ retry with jittered backoff), a transient database error (pool wait,
+    // lock timeout, deadlock) is retried; nothing was committed by the failed attempt. allSettled
+    // keeps a failure from leaving transactions running into the next test's TRUNCATE.
+    const issueWithRetry = async (eventId: string, i: number) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await issueInvoiceForEvent(deps(i), eventId, now);
+        } catch (e) {
+          if (attempt >= 8 || classifyDbError(e) === "other") throw e;
+          await new Promise((r) => setTimeout(r, 50 * attempt + Math.random() * 100));
+        }
+      }
+    };
+    const settled = await Promise.allSettled(events.map((e, i) => issueWithRetry(e.id, i)));
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(rejected, String((rejected[0] as PromiseRejectedResult | undefined)?.reason)).toHaveLength(0);
+    const out = settled.map((s) => (s as PromiseFulfilledResult<Awaited<ReturnType<typeof issueInvoiceForEvent>>>).value);
     expect(out.every((o) => o.kind === "ISSUED")).toBe(true);
     expect(await seqs()).toEqual(Array.from({ length: 120 }, (_, i) => i + 1));
     expect(await invoiceSeriesCount()).toBe(1);

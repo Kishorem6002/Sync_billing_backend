@@ -6,7 +6,8 @@ import type { ApiDeps } from "../../shared/types/deps";
 import { adminStatusSchema } from "../admin/admin.validation";
 import { audit } from "../audit/audit.service";
 import { actorOf } from "../integrations/integration.controller";
-import { ADMIN_ROLE, createAdminSchema, createAdminUser, listAdminUsers, login, loginSchema, setAdminStatus } from "./auth.service";
+import { adminRoleSchema, createAdminSchema, createAdminUser, listAdminUsers, login, loginSchema, setAdminRole, setAdminStatus } from "./auth.service";
+import { permissionsOf } from "./permissions";
 import { revokeFamily } from "./refresh-token.repository";
 import {
   clearAuthCookies,
@@ -27,8 +28,7 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
   /** Verifies credentials (with lockout), starts a new token family and sets both cookies. */
   login: (async (req, res) => {
     const principal = await login(deps.db, parseBody(req, loginSchema), { ip: req.ip, requestId: req.requestId });
-    if (principal.role !== ADMIN_ROLE) throw new AppError("FORBIDDEN", "Insufficient role");
-    const tokens = await issueTokensForLogin(deps.db, cfg, principal.id);
+    const tokens = await issueTokensForLogin(deps.db, cfg, principal);
     setAuthCookies(res, cfg, tokens);
     res.json({ user: principal, ...sessionInfo(cfg, tokens) });
   }) as RequestHandler,
@@ -78,7 +78,7 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
   }) as RequestHandler,
 
   me: ((req, res) => {
-    res.json({ user: req.admin, csrfToken: csrfTokenFor(cfg, req.adminAuth!.familyId) });
+    res.json({ user: req.admin, permissions: permissionsOf(req.admin!.role), csrfToken: csrfTokenFor(cfg, req.adminAuth!.familyId) });
   }) as RequestHandler,
 
   listUsers: (async (_req, res) => {
@@ -93,5 +93,10 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
     const { status } = parseBody(req, adminStatusSchema);
     await setAdminStatus(deps.db, actorOf(req), uuidParam(req, "id"), status);
     res.status(204).end();
+  }) as RequestHandler,
+
+  setUserRole: (async (req, res) => {
+    const { role } = parseBody(req, adminRoleSchema);
+    res.json(await setAdminRole(deps.db, actorOf(req), uuidParam(req, "id"), role));
   }) as RequestHandler,
 });

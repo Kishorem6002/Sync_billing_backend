@@ -33,7 +33,10 @@ describe("admin password policy: minimum 8 characters", () => {
   });
 
   it.each([
-    ["creation (createAdminSchema.password)", (p: string) => createAdminSchema.safeParse({ email: "a@example.com", name: "A", password: p }).success],
+    [
+      "creation (createAdminSchema.password)",
+      (p: string) => createAdminSchema.safeParse({ email: "a@example.com", name: "A", role: "FINANCE", password: p }).success,
+    ],
     ["reset (resetPasswordSchema)", (p: string) => resetPasswordSchema.safeParse(p).success],
     ["shared (adminPasswordSchema)", (p: string) => adminPasswordSchema.safeParse(p).success],
   ])("%s rejects < 8 and > 256, accepts 8..256", (_name, ok) => {
@@ -75,12 +78,13 @@ describe("admin password policy: minimum 8 characters", () => {
   });
 });
 
-describe("single administrative role: ADMIN", () => {
-  it("createAdminSchema accepts only ADMIN (defaulting to it) and rejects FINANCE or any other role", () => {
+describe("two portal roles: ADMIN and FINANCE", () => {
+  it("createAdminSchema requires an explicit ADMIN or FINANCE role (no default) and rejects anything else", () => {
     const base = { email: "a@example.com", name: "A", password: EIGHT };
-    expect(createAdminSchema.parse(base).role).toBe("ADMIN");
+    expect(createAdminSchema.safeParse(base).success).toBe(false);
     expect(createAdminSchema.parse({ ...base, role: "ADMIN" }).role).toBe("ADMIN");
-    for (const role of ["FINANCE", "finance", "admin", "SUPERADMIN", "", null, 1]) {
+    expect(createAdminSchema.parse({ ...base, role: "FINANCE" }).role).toBe("FINANCE");
+    for (const role of ["finance", "admin", "SUPERADMIN", "", null, 1]) {
       expect(createAdminSchema.safeParse({ ...base, role }).success, String(role)).toBe(false);
     }
   });
@@ -173,6 +177,7 @@ describe("admin router: every route requires an authenticated ADMIN", () => {
   });
 });
 
-// Type-level guard: the admin principal can only ever carry the ADMIN role.
-const _roleIsAdminOnly: AdminPrincipal["role"] extends "ADMIN" ? true : never = true;
-void _roleIsAdminOnly;
+// Type-level guard: a portal principal carries exactly ADMIN or FINANCE.
+type Exactly<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+const _roleIsKnown: Exactly<AdminPrincipal["role"], "ADMIN" | "FINANCE"> = true;
+void _roleIsKnown;

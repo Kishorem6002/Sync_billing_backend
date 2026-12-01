@@ -7,7 +7,8 @@ import { AppError } from "../../shared/errors/app.error";
 import { JwtError, signJwt, verifyJwt, type JwtRegisteredClaims } from "../../shared/security/jwt";
 import { readCookie } from "../../shared/utils/cookies";
 import { audit } from "../audit/audit.service";
-import { ADMIN_ROLE, loadActivePrincipal, type AdminPrincipal, type AdminRole } from "./auth.service";
+import { loadActivePrincipal, type AdminPrincipal } from "./auth.service";
+import { isAdminRole, type AdminRole } from "./permissions";
 import { hashRefreshToken, insertRefreshToken, isFamilyActive, revokeFamily } from "./refresh-token.repository";
 
 /**
@@ -76,7 +77,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const unauthenticated = () => new AppError("UNAUTHENTICATED", "Authentication required");
 const seconds = (ms: number) => Math.floor(ms / 1000);
 
-function mintAccessToken(cfg: AdminAuthConfig, adminId: string, familyId: string, nowMs: number) {
+function mintAccessToken(cfg: AdminAuthConfig, adminId: string, role: AdminRole, familyId: string, nowMs: number) {
   const iat = seconds(nowMs);
   const exp = iat + cfg.accessTtlSeconds;
   const claims: AccessClaims = {
@@ -86,7 +87,7 @@ function mintAccessToken(cfg: AdminAuthConfig, adminId: string, familyId: string
     iat,
     exp,
     jti: randomUUID(),
-    role: ADMIN_ROLE,
+    role,
     fam: familyId,
     token_use: "access",
   };
@@ -116,7 +117,7 @@ export function verifyAccessToken(cfg: AdminAuthConfig, token: string, opts: { n
     nowSeconds: opts.nowMs === undefined ? undefined : seconds(opts.nowMs),
     allowExpired: opts.allowExpired,
   });
-  if (c["token_use"] !== "access" || c["role"] !== ADMIN_ROLE || typeof c["fam"] !== "string" || !UUID.test(c["fam"]) || !UUID.test(c.sub)) {
+  if (c["token_use"] !== "access" || !isAdminRole(c["role"]) || typeof c["fam"] !== "string" || !UUID.test(c["fam"]) || !UUID.test(c.sub)) {
     throw new JwtError("claims");
   }
   return c as unknown as AccessClaims;
@@ -138,16 +139,24 @@ export function verifyRefreshToken(cfg: AdminAuthConfig, token: string, opts: { 
 
 /**
  * Resolves the admin behind a verified access token. The role claim alone is never trusted:
- * the account must still exist and be ACTIVE, and its token family must not be revoked
- * (logout, password reset, account disable and reuse detection take effect immediately).
+ * the account must still exist and be ACTIVE, its token family must not be revoked (logout,
+ * password reset, account disable, role change and reuse detection take effect immediately),
+ * and the role in the token must equal the role in the database. Authorization uses the
+ * database role.
  */
 export async function authenticateAccessToken(db: Db, claims: AccessClaims, now = new Date()): Promise<AdminPrincipal | null> {
   const [principal, familyActive] = await Promise.all([loadActivePrincipal(db, claims.sub), isFamilyActive(db, claims.fam, claims.sub, now)]);
-  return principal && familyActive ? principal : null;
+  return principal && familyActive && principal.role === claims.role ? principal : null;
 }
 
 /** Starts a new token family at login. */
-export async function issueTokensForLogin(db: Db, cfg: AdminAuthConfig, adminId: string, nowMs = Date.now()): Promise<IssuedTokens> {
+export async function issueTokensForLogin(
+  db: Db,
+  cfg: AdminAuthConfig,
+  principal: Pick<AdminPrincipal, "id" | "role">,
+  nowMs = Date.now(),
+): Promise<IssuedTokens> {
+  const adminId = principal.id;
   const familyId = randomUUID();
   const jti = randomUUID();
   const refreshExpiresAt = new Date(nowMs + cfg.refreshTtlSeconds * 1000);
@@ -160,7 +169,7 @@ export async function issueTokensForLogin(db: Db, cfg: AdminAuthConfig, adminId:
     issuedAt: new Date(nowMs),
     expiresAt: refreshExpiresAt,
   });
-  const access = mintAccessToken(cfg, adminId, familyId, nowMs);
+  const access = mintAccessToken(cfg, adminId, principal.role, familyId, nowMs);
   return { accessToken: access.token, refreshToken, accessExpiresAt: access.expiresAt, refreshExpiresAt, familyId };
 }
 
@@ -173,7 +182,7 @@ type RotationOutcome =
 /** True when the admin may still hold tokens; otherwise the family is revoked (ACCOUNT_DISABLED). */
 async function adminStillActive(tx: Tx, adminId: string, familyId: string, now: Date): Promise<boolean> {
   const admin = await tx.adminUser.findUnique({ where: { id: adminId }, select: { status: true, role: true } });
-  if (admin && admin.status === "ACTIVE" && admin.role === ADMIN_ROLE) return true;
+  if (admin && admin.status === "ACTIVE" && isAdminRole(admin.role)) return true;
   await revokeFamily(tx, familyId, "ACCOUNT_DISABLED", now);
   return false;
 }
@@ -311,7 +320,7 @@ export async function rotateRefreshToken(
 
   const principal = await loadActivePrincipal(db, outcome.adminId);
   if (!principal) throw unauthenticated();
-  const access = mintAccessToken(cfg, outcome.adminId, outcome.familyId, nowMs);
+  const access = mintAccessToken(cfg, outcome.adminId, principal.role, outcome.familyId, nowMs);
   return {
     accessToken: access.token,
     refreshToken: outcome.refreshToken,

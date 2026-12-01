@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { adminRoutes } from "../../src/api/routes/admin.routes";
+import type { Permission } from "../../src/modules/auth/permissions";
 import type { ApiDeps } from "../../src/shared/types/deps";
 
 export interface AdminRoute {
@@ -8,10 +9,12 @@ export interface AdminRoute {
   path: string;
   /** Path as registered, e.g. /invoices/:id. */
   pattern: string;
+  /** Permissions declared by the route's guards (requireAdminPermission). Exactly one is expected. */
+  permissions: Permission[];
 }
 
 interface RouterLayer {
-  route?: { path: string; methods: Record<string, boolean> };
+  route?: { path: string; methods: Record<string, boolean>; stack: { handle: { permission?: Permission } }[] };
 }
 
 /** Reachable without an access token by design; covered by their own tests. */
@@ -32,6 +35,7 @@ export function adminRouteTable(deps: ApiDeps): AdminRoute[] {
         method: method as AdminRoute["method"],
         pattern: layer.route.path,
         path: layer.route.path.replace(/:[A-Za-z]+/g, () => randomUUID()),
+        permissions: layer.route.stack.map((l) => l.handle.permission).filter((p): p is Permission => p !== undefined),
       });
     }
   }

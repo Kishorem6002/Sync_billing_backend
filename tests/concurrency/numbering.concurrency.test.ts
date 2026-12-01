@@ -1,5 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createPrisma } from "../../src/infrastructure/database/prisma";
+import { withTransaction } from "../../src/infrastructure/database/transaction";
+import { lockSeries } from "../../src/modules/invoice-series/series.repository";
+import { financialYearStarting } from "../../src/shared/utils/time";
 import { acceptEvent } from "../../src/modules/events/event.service";
 import { createReservation } from "../../src/modules/invoice-series/reservation.service";
 import { issueAdminCreditNote } from "../../src/modules/invoices/credit-note.service";
@@ -66,6 +69,42 @@ describe.skipIf(!hasDb)("numbering under concurrency (PostgreSQL)", () => {
     expect(results.filter((r) => r.kind === "ISSUED")).toHaveLength(1);
     expect(await db.invoice.count()).toBe(1);
     expect((await db.invoiceSeries.findFirstOrThrow()).nextNumber).toBe(2);
+  });
+
+  it("first use of a new series by many transactions at once (FY rollover) creates ONE series and fails none", async () => {
+    // A false SERIES_CONFLICT here would fail real invoices on 1 April. The race window is the
+    // gap between ON CONFLICT's arbiter pre-check and the index insertions, so a barrier releases
+    // all INSERTs together, repeated over fresh financial years (each round is a new series).
+    const supplierId = (await db.supplier.findFirstOrThrow()).id;
+    const PER_ROUND = 16;
+    const ROUNDS = 25;
+    const failures: string[] = [];
+    for (let round = 0; round < ROUNDS; round++) {
+      const fy = financialYearStarting(2030 + round);
+      let release!: () => void;
+      const barrier = new Promise<void>((r) => (release = r));
+      let ready = 0;
+      const allReady = new Promise<void>((resolve) => {
+        const results = Array.from({ length: PER_ROUND }, (_, i) =>
+          withTransaction(pools[i % pools.length]!, async (tx) => {
+            if (++ready === PER_ROUND) resolve();
+            await barrier;
+            return (await lockSeries(tx, supplierId, "INVOICE", fy, `TEST/${fy.code}/`)).id;
+          }),
+        );
+        void Promise.allSettled(results).then((settled) => {
+          for (const s of settled) if (s.status === "rejected") failures.push(`${fy.code}: ${String(s.reason?.code ?? s.reason)}`);
+          roundDone(new Set(settled.flatMap((s) => (s.status === "fulfilled" ? [s.value] : []))).size);
+        });
+      });
+      let roundDone!: (distinct: number) => void;
+      const done = new Promise<number>((r) => (roundDone = r));
+      await allReady;
+      release();
+      expect(await done).toBeLessThanOrEqual(1);
+    }
+    expect(failures).toEqual([]);
+    expect(await db.invoiceSeries.count({ where: { documentType: "INVOICE" } })).toBe(ROUNDS);
   });
 
   it("racing overlapping reservations: exactly one wins", async () => {

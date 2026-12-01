@@ -8,7 +8,7 @@ import type { Tx } from "../../infrastructure/database/transaction";
  * A family is active while it has an unrevoked, unexpired row.
  */
 
-export type RevocationReason = "ROTATED" | "LOGOUT" | "REUSE_DETECTED" | "PASSWORD_RESET" | "ACCOUNT_DISABLED";
+export type RevocationReason = "ROTATED" | "LOGOUT" | "REUSE_DETECTED" | "PASSWORD_RESET" | "ACCOUNT_DISABLED" | "ROLE_CHANGED";
 
 type Client = Db | Tx;
 

@@ -6,10 +6,14 @@ import { AppError } from "../../shared/errors/app.error";
 import { adminAudit, audit, type AdminActor } from "../audit/audit.service";
 import { revokeAllForAdmin } from "./refresh-token.repository";
 import { dummyPasswordHash, hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword } from "./password.service";
+import { ADMIN_ROLES, isAdminRole, type AdminRole } from "./permissions";
 
-/** The only administrative role. Integrations (API key + HMAC) and end-customers are not admin users. */
+/**
+ * Portal roles: ADMIN (full administrative access) and FINANCE (analytics and read access to
+ * generated invoices). Integrations (API key + HMAC) and end-customers are not portal users.
+ */
 export const ADMIN_ROLE = "ADMIN" as const;
-export type AdminRole = typeof ADMIN_ROLE;
+export { ADMIN_ROLES, type AdminRole };
 
 /** One password policy for every admin password: seed, protected creation and reset. */
 export const adminPasswordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
@@ -35,9 +39,12 @@ export const createAdminSchema = z.strictObject({
     .max(254)
     .transform((e) => e.toLowerCase()),
   name: z.string().trim().min(1).max(100),
-  role: z.literal(ADMIN_ROLE).default(ADMIN_ROLE),
+  // Required: a privilege must always be assigned explicitly, never by default.
+  role: z.enum(ADMIN_ROLES),
   password: adminPasswordSchema,
 });
+
+export const adminRoleSchema = z.strictObject({ role: z.enum(ADMIN_ROLES) });
 
 export interface AdminPrincipal {
   id: string;
@@ -78,7 +85,8 @@ export async function login(db: Db, input: z.infer<typeof loginSchema>, ctx: { i
     throw new AppError("ACCOUNT_LOCKED", "Account temporarily locked after repeated failures");
   }
   const ok = await verifyPassword(input.password, user.passwordHash);
-  if (!ok || user.status !== "ACTIVE") {
+  // A row with a role this build does not know is treated like a disabled account (fail-closed).
+  if (!ok || user.status !== "ACTIVE" || !isAdminRole(user.role)) {
     const failures = user.failedLoginCount + 1;
     await db.adminUser.update({
       where: { id: user.id },
@@ -93,7 +101,7 @@ export async function login(db: Db, input: z.infer<typeof loginSchema>, ctx: { i
       action: "LOGIN_FAILED",
       entityType: "admin_user",
       entityId: user.id,
-      details: { reason: ok ? "disabled" : "bad_password" },
+      details: { reason: !ok ? "bad_password" : user.status !== "ACTIVE" ? "disabled" : "unknown_role" },
       ip: ctx.ip,
       requestId: ctx.requestId,
     });
@@ -106,6 +114,7 @@ export async function login(db: Db, input: z.infer<typeof loginSchema>, ctx: { i
     action: "LOGIN_SUCCEEDED",
     entityType: "admin_user",
     entityId: user.id,
+    details: { role: user.role },
     ip: ctx.ip,
     requestId: ctx.requestId,
   });
@@ -115,7 +124,7 @@ export async function login(db: Db, input: z.infer<typeof loginSchema>, ctx: { i
 /** Re-validates the session's user on every request so disabling an account takes effect immediately. */
 export async function loadActivePrincipal(db: Db, id: string): Promise<AdminPrincipal | null> {
   const u = await db.adminUser.findUnique({ where: { id }, select: { id: true, email: true, name: true, role: true, status: true } });
-  return u && u.status === "ACTIVE" ? { id: u.id, email: u.email, name: u.name, role: u.role } : null;
+  return u && u.status === "ACTIVE" && isAdminRole(u.role) ? { id: u.id, email: u.email, name: u.name, role: u.role } : null;
 }
 
 export async function createAdminUser(db: Db, actor: AdminActor | null, input: z.infer<typeof createAdminSchema>) {
@@ -183,8 +192,35 @@ export async function setAdminStatus(db: Db, actor: AdminActor, id: string, stat
   return withTransaction(db, async (tx) => {
     const res = await tx.adminUser.updateMany({ where: { id }, data: { status } });
     if (res.count === 0) throw new AppError("NOT_FOUND", "Admin user not found");
-    if (status === "DISABLED") await revokeAllForAdmin(tx, id, "ACCOUNT_DISABLED");
-    await adminAudit(tx, actor, status === "ACTIVE" ? "ADMIN_USER_ENABLED" : "ADMIN_USER_DISABLED", "admin_user", id);
+    const revokedTokens = status === "DISABLED" ? await revokeAllForAdmin(tx, id, "ACCOUNT_DISABLED") : 0;
+    await adminAudit(
+      tx,
+      actor,
+      status === "ACTIVE" ? "ADMIN_USER_ENABLED" : "ADMIN_USER_DISABLED",
+      "admin_user",
+      id,
+      status === "DISABLED" ? { revokedTokens } : {},
+    );
+  });
+}
+
+/**
+ * Changes a portal user's role (ADMIN only, enforced by the route permission users:manage).
+ * Nobody can change their own role, so an ADMIN can never demote the last ADMIN (themselves) and
+ * no user can escalate their own privileges. The target's sessions are revoked in the same
+ * transaction, so tokens minted under the old role stop working immediately.
+ */
+export async function setAdminRole(db: Db, actor: AdminActor, id: string, role: AdminRole) {
+  if (id === actor.adminId) throw new AppError("CONFLICT", "You cannot change your own role");
+  return withTransaction(db, async (tx) => {
+    const rows = await tx.$queryRaw<{ role: string }[]>`SELECT "role"::text AS role FROM "admin_user" WHERE "id" = ${id}::uuid FOR UPDATE`;
+    const current = rows[0];
+    if (!current) throw new AppError("NOT_FOUND", "Admin user not found");
+    if (current.role === role) return { changed: false };
+    await tx.adminUser.update({ where: { id }, data: { role } });
+    const revokedTokens = await revokeAllForAdmin(tx, id, "ROLE_CHANGED");
+    await adminAudit(tx, actor, "ADMIN_USER_ROLE_CHANGED", "admin_user", id, { from: current.role, to: role, revokedTokens });
+    return { changed: true };
   });
 }
 

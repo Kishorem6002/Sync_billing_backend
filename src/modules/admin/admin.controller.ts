@@ -1,7 +1,9 @@
 import type { RequestHandler } from "express";
 import { parseBody, parseQuery, requireIdempotencyKey, uuidParam } from "../../api/middleware/validation.middleware";
+import { isAppError } from "../../shared/errors/app.error";
 import type { ApiDeps } from "../../shared/types/deps";
-import { listAuditPage } from "../audit/audit.service";
+import { revenueQuery, revenueSummary } from "../analytics/revenue.service";
+import { adminAudit, listAuditPage, type AdminActor } from "../audit/audit.service";
 import {
   createProduct,
   listProducts,
@@ -21,6 +23,7 @@ import {
   adminDocumentUrl,
   callbackDetail,
   invoiceDetail,
+  invoiceHistory,
   listCallbacksPage,
   listEventsPage,
   listInvoicesPage,
@@ -29,9 +32,32 @@ import {
   replayCallback,
   replayEvent,
 } from "./admin.service";
-import { auditQuery, callbackListQuery, cancelSchema, eventListQuery, invoiceListQuery, registerQuery, replayReasonSchema } from "./admin.validation";
+import {
+  auditQuery,
+  callbackListQuery,
+  cancelSchema,
+  eventListQuery,
+  invoiceHistoryQuery,
+  invoiceListQuery,
+  registerQuery,
+  replayReasonSchema,
+} from "./admin.validation";
 
 type H = RequestHandler;
+
+/**
+ * Financially consequential operations are audited when they are rejected too (successes are
+ * audited inside their own transaction). The original error is always rethrown unchanged.
+ */
+async function auditedAttempt<T>(deps: ApiDeps, actor: AdminActor, action: string, invoiceId: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    const code = isAppError(e) ? e.code : "INTERNAL";
+    await adminAudit(deps.db, actor, action, "invoice", invoiceId, { code }).catch(() => undefined);
+    throw e;
+  }
+}
 
 export const adminHandlers = (deps: ApiDeps) => {
   const issuance: IssuanceDeps = {
@@ -79,19 +105,30 @@ export const adminHandlers = (deps: ApiDeps) => {
     // ---- invoices & credit notes ----
     listInvoices: (async (req, res) => void res.json(await listInvoicesPage(deps.db, parseQuery(req, invoiceListQuery)))) as H,
     getInvoice: (async (req, res) => void res.json(await invoiceDetail(deps.db, uuidParam(req, "id")))) as H,
+    invoiceHistory: (async (req, res) => void res.json(await invoiceHistory(deps.db, uuidParam(req, "id"), parseQuery(req, invoiceHistoryQuery).limit))) as H,
     cancelInvoice: (async (req, res) => {
-      const key = requireIdempotencyKey(req);
-      const { reason } = parseBody(req, cancelSchema);
-      const result = await issueAdminCreditNote(issuance, actorOf(req), uuidParam(req, "id"), key, { kind: "FULL", reason });
+      const invoiceId = uuidParam(req, "id");
+      const actor = actorOf(req);
+      const result = await auditedAttempt(deps, actor, "INVOICE_CANCEL_REJECTED", invoiceId, async () => {
+        const key = requireIdempotencyKey(req);
+        const { reason } = parseBody(req, cancelSchema);
+        return issueAdminCreditNote(issuance, actor, invoiceId, key, { kind: "FULL", reason });
+      });
       res.status(result.replayed ? 200 : 201).json(result);
     }) as H,
     creditInvoice: (async (req, res) => {
-      const key = requireIdempotencyKey(req);
-      const result = await issueAdminCreditNote(issuance, actorOf(req), uuidParam(req, "id"), key, parseBody(req, adminCreditSchema));
+      const invoiceId = uuidParam(req, "id");
+      const actor = actorOf(req);
+      const result = await auditedAttempt(deps, actor, "CREDIT_NOTE_REJECTED", invoiceId, async () => {
+        const key = requireIdempotencyKey(req);
+        return issueAdminCreditNote(issuance, actor, invoiceId, key, parseBody(req, adminCreditSchema));
+      });
       res.status(result.replayed ? 200 : 201).json(result);
     }) as H,
-    invoiceDocument: (async (req, res) => void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "invoice"))) as H,
-    creditNoteDocument: (async (req, res) => void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "credit_note"))) as H,
+    invoiceDocument: (async (req, res) =>
+      void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "invoice", actorOf(req)))) as H,
+    creditNoteDocument: (async (req, res) =>
+      void res.json(await adminDocumentUrl(deps.db, deps.storage, ttl, uuidParam(req, "id"), "credit_note", actorOf(req)))) as H,
     regenerateDocument: (async (req, res) => {
       await regenerateDocument(deps.db, actorOf(req), uuidParam(req, "id"));
       res.status(202).json({ queued: true });
@@ -121,5 +158,8 @@ export const adminHandlers = (deps: ApiDeps) => {
       );
     }) as H,
     metrics: (async (_req, res) => void res.json(await operationalMetrics(deps))) as H,
+
+    // ---- revenue analytics (aggregates only) ----
+    revenue: (async (req, res) => void res.json(await revenueSummary(deps.db, parseQuery(req, revenueQuery)))) as H,
   };
 };

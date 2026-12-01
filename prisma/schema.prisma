@@ -100,9 +100,11 @@ enum CallbackStatus {
   FAILED
 }
 
-/// Single administrative role with full access to every admin operation.
+/// Portal roles. ADMIN: full administrative access. FINANCE: revenue analytics and read access to
+/// generated invoices (see src/modules/auth/permissions.ts for the permission matrix).
 enum AdminRole {
   ADMIN
+  FINANCE
 }
 
 enum AdminUserStatus {
@@ -347,6 +349,7 @@ model Invoice {
   @@index([integrationId, issuedAt, id])
   @@index([issuedAt, id])
   @@index([integrationId, sourceTransactionId])
+  @@index([invoiceDate])
   @@map("invoice")
 }
 
@@ -406,6 +409,7 @@ model CreditNote {
 
   @@unique([seriesId, seq])
   @@index([invoiceId])
+  @@index([noteDate])
   @@map("credit_note")
 }
 
@@ -489,6 +493,7 @@ enum AdminTokenRevocationReason {
   REUSE_DETECTED
   PASSWORD_RESET
   ACCOUNT_DISABLED
+  ROLE_CHANGED
 }
 
 /// One row per issued admin refresh JWT (id = jti). Stores only a SHA-256 hash of the token,

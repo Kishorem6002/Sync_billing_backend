@@ -24,7 +24,14 @@ npm run build && npm run start:api      # and, in another shell: npm run start:w
 
 Development uses one ADMIN account, `admin@example.com`.
 
-**Roles.** `ADMIN` is the only administrative role and has full access to every `/api/admin/*` operation (integrations and API keys, series, reservations, invoices and credit notes, register, audit, replays, metrics, admin users). There is no FINANCE role: the database enum, the API (`POST /api/admin/users` rejects any other role with 422) and the router-level `requireRole("ADMIN")` gate all enforce this. Integrations are not admin users; they keep API-key + HMAC authentication.
+**Roles.** There are exactly two portal roles, enforced by the backend (database enum, `POST /api/admin/users` validation, and a per-route permission on every `/api/admin/*` route):
+
+- `ADMIN`: full access (integrations and API keys, users and roles, suppliers and products, series, reservations, invoices, cancellations and credit notes, events, callbacks, audit, metrics).
+- `FINANCE`: revenue analytics and read access to generated invoices only: `GET /me`, `GET /invoices` (filters, including `from`/`to` invoice dates), `GET /invoices/:id`, `GET /invoices/:id/history`, the invoice and credit-note PDF links, and `GET /analytics/revenue`. Everything else returns 403 and is audited as `ACCESS_DENIED`.
+
+The permission matrix lives in `src/modules/auth/permissions.ts`; routes are denied unless they declare a permission the caller's role holds. FINANCE has no permission to cancel, credit, regenerate or replay anything: granting one is a business decision, made by adding it to `FINANCE_PERMISSIONS` with written approval.
+
+`POST /api/admin/users` requires an explicit `role` (`ADMIN` or `FINANCE`; there is no default). `POST /api/admin/users/:id/role` (ADMIN only) changes a role; nobody can change their own role, and the change revokes all of the target's sessions immediately. The role in the access token must match the database role on every request. Integrations are not portal users; they keep API-key + HMAC authentication.
 
 **Password policy.** Every admin password (seed, `POST /api/admin/users`, reset) must be 8 to 256 characters. Passwords are hashed with scrypt and are never stored, logged or echoed.
 
@@ -80,7 +87,7 @@ The admin portal uses two JWTs in HttpOnly cookies. There are no server-side ses
 | Cookie | `sb_at`, path `/api/admin` | `sb_rt`, path `/api/admin/auth` |
 | Lifetime | `JWT_ACCESS_TTL`, at most 900 s | `JWT_REFRESH_TTL`, default 7 days. This is the **absolute** length of one login: rotation keeps the original expiry. |
 | Signing | HS256 with `JWT_ACCESS_SECRET` | HS256 with a separate `JWT_REFRESH_SECRET` |
-| Claims | `sub iss aud iat exp jti role=ADMIN fam token_use=access` | `sub iss aud iat exp jti fam token_use=refresh` |
+| Claims | `sub iss aud iat exp jti role=ADMIN|FINANCE fam token_use=access` | `sub iss aud iat exp jti fam token_use=refresh` |
 | Stored server-side | nothing | a SHA-256 hash in `admin_refresh_token` (never the JWT) |
 
 Both cookies are `HttpOnly; SameSite=Strict`, are `Secure` when `NODE_ENV=production`, and are host-only (no `Domain`) on `PUBLIC_HOST`. `ADMIN_AUTH_COOKIE_DOMAIN` is refused at startup when `NODE_ENV=production`. Tokens are never sent in JSON, URLs or the `Authorization` header.
@@ -94,7 +101,7 @@ Both cookies are `HttpOnly; SameSite=Strict`, are `Secure` when `NODE_ENV=produc
 
 `CORS_ORIGIN` must be an exact origin (https, no path, no trailing slash, no wildcard). A portal served from a Netlify preview (`*.netlify.app`) is a different site from `efiqone.com`. It cannot use these cookies and is rejected as `CORS_ORIGIN`. Staging and production must use different `JWT_*` secrets, issuer and audience.
 
-**Every request** to a protected route verifies the access JWT: fixed algorithm, signature, `iss`, `aud`, `exp`, the required claims and `role=ADMIN`. It then checks in PostgreSQL that the admin is still `ACTIVE` and that the token family (`fam`) is not revoked. So logout, password reset, disabling an account and reuse detection all take effect immediately, without waiting 15 minutes.
+**Every request** to a protected route verifies the access JWT: fixed algorithm, signature, `iss`, `aud`, `exp`, the required claims and a known `role`. It then checks in PostgreSQL that the user is still `ACTIVE`, that the token family (`fam`) is not revoked, and that the token's role equals the database role. So logout, password reset, disabling an account, a role change and reuse detection all take effect immediately, without waiting 15 minutes.
 
 **Refresh** (`POST /api/admin/auth/refresh`) works like this:
 - It atomically claims the presented refresh token with a single conditional `UPDATE`, then issues a new refresh and access token in the same family.

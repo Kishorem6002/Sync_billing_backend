@@ -72,7 +72,7 @@ describe.skipIf(!hasDb)("refresh-token rotation across processes (PostgreSQL)", 
     const cfg = adminAuthConfig(env);
     await ensureInitialAdmin(db, { email: "xproc@example.com", name: "Admin", role: "ADMIN", password: "cross-process-pw-1" });
     const admin = await db.adminUser.findUniqueOrThrow({ where: { email: "xproc@example.com" } });
-    const login = await issueTokensForLogin(db, cfg, admin.id);
+    const login = await issueTokensForLogin(db, cfg, { id: admin.id, role: "ADMIN" });
     const jti = (await db.adminRefreshToken.findFirstOrThrow()).id;
 
     const procs = Array.from({ length: N }, () => startChild(login.refreshToken));
@@ -112,7 +112,7 @@ describe.skipIf(!hasDb)("refresh-token rotation across processes (PostgreSQL)", 
     const cfg = adminAuthConfig(env);
     await ensureInitialAdmin(db, { email: "xproc2@example.com", name: "Admin", role: "ADMIN", password: "cross-process-pw-2" });
     const admin = await db.adminUser.findUniqueOrThrow({ where: { email: "xproc2@example.com" } });
-    const login = await issueTokensForLogin(db, cfg, admin.id);
+    const login = await issueTokensForLogin(db, cfg, { id: admin.id, role: "ADMIN" });
 
     const first = startChild(login.refreshToken);
     await first.ready;
