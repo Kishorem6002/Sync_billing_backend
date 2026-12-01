@@ -30,6 +30,8 @@ const TABLES = [
   "integration_api_key",
   "integration",
   "product",
+  "invoice_template_config",
+  "branding_asset",
   "supplier",
   "admin_refresh_token",
   "admin_user",

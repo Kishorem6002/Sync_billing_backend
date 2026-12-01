@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { metrics, startMetricsReporter } from "../../src/infrastructure/monitoring/metrics";
@@ -82,7 +82,7 @@ describe("pinPdfTimestamps byte matcher", () => {
     for (let n = 0; n < 3000; n++) {
       let s = "";
       const len = 1 + (n % 14);
-      for (let i = 0; i < len; i++) s += parts[randomBytes(1)[0]! % parts.length];
+      for (let i = 0; i < len; i++) s += parts[randomInt(parts.length)];
       const buf = Buffer.from(s, "latin1");
       const got = findDateEntries(buf).map((m) => ({ key: m.key, value: buf.toString("latin1", m.valueOffset, m.valueOffset + m.valueLength), valueOffset: m.valueOffset }));
       expect(got, JSON.stringify(s)).toEqual(viaRegex(buf));

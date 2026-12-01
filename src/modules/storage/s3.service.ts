@@ -3,7 +3,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createHash } from "node:crypto";
 import { metrics } from "../../infrastructure/monitoring/metrics";
 import { sha256Hex } from "../../shared/security/hmac";
-import { DocumentConsistencyError, type DocumentStorage, type PutPdfOptions, type StoredObject } from "./storage.types";
+import { DocumentConsistencyError, ObjectTooLargeError, type DocumentStorage, type PutPdfOptions, type StoredObject } from "./storage.types";
 
 export interface S3StorageConfig {
   bucket: string;
@@ -36,7 +36,8 @@ async function hashBody(body: unknown, limit: number, key: string): Promise<stri
     return hash.digest("hex");
   }
   const bytes = await (body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
-  if (bytes.byteLength > limit) throw new DocumentConsistencyError("UNVERIFIABLE", `Existing object ${key} has no S3 checksum and exceeds ${limit} bytes`, { key });
+  if (bytes.byteLength > limit)
+    throw new DocumentConsistencyError("UNVERIFIABLE", `Existing object ${key} has no S3 checksum and exceeds ${limit} bytes`, { key });
   return hash.update(bytes).digest("hex");
 }
 
@@ -74,6 +75,39 @@ export class S3DocumentStorage implements DocumentStorage {
   ) {}
 
   async putPdfOnce(key: string, body: Buffer, sha256: string, opts: PutPdfOptions = {}): Promise<StoredObject> {
+    return this.putOnce(key, body, sha256, "application/pdf", opts);
+  }
+
+  /** Branding images: same conditional, checksum-verified, never-overwrite upload as PDFs. */
+  async putObjectOnce(key: string, body: Buffer, sha256: string, contentType: string): Promise<StoredObject> {
+    return this.putOnce(key, body, sha256, contentType, {});
+  }
+
+  /** Streams an object into memory, aborting beyond `maxBytes`. */
+  async getObject(key: string, maxBytes: number): Promise<Buffer> {
+    let obj;
+    try {
+      obj = await this.s3.send(new GetObjectCommand({ Bucket: this.cfg.bucket, Key: key }));
+    } catch (e) {
+      metrics.inc("s3_errors_total", { op: "get", class: s3ErrorClass(e) });
+      throw e;
+    }
+    if ((obj.ContentLength ?? 0) > maxBytes) throw new ObjectTooLargeError(key, maxBytes);
+    if (!obj.Body) throw new Error(`Object ${key} returned no body`);
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for await (const chunk of obj.Body as AsyncIterable<Uint8Array>) {
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) {
+        (obj.Body as { destroy?: () => void }).destroy?.();
+        throw new ObjectTooLargeError(key, maxBytes);
+      }
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks, bytes);
+  }
+
+  private async putOnce(key: string, body: Buffer, sha256: string, contentType: string, opts: PutPdfOptions): Promise<StoredObject> {
     if (!HEX64.test(sha256)) throw new Error("putPdfOnce: sha256 must be 64 lowercase hex characters");
     const started = performance.now();
     try {
@@ -82,7 +116,7 @@ export class S3DocumentStorage implements DocumentStorage {
           Bucket: this.cfg.bucket,
           Key: key,
           Body: body,
-          ContentType: "application/pdf",
+          ContentType: contentType,
           IfNoneMatch: "*",
           ServerSideEncryption: this.cfg.sse,
           ...(this.cfg.sse === "aws:kms" && { SSEKMSKeyId: this.cfg.kmsKeyId }),

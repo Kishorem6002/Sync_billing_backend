@@ -103,6 +103,10 @@ export async function invoiceDetail(db: Db, id: string) {
       sgst: m(l.sgstAmount),
       igst: m(l.igstAmount),
       total: m(l.totalAmount),
+      unit: l.unit,
+      billingFrequency: l.billingFrequency,
+      servicePeriodStart: l.servicePeriodStart ? toIsoDate(l.servicePeriodStart) : null,
+      servicePeriodEnd: l.servicePeriodEnd ? toIsoDate(l.servicePeriodEnd) : null,
     })),
     creditNotes: inv.creditNotes.map((c) => ({
       id: c.id,

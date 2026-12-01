@@ -18,6 +18,8 @@ export const ErrorCodes = {
   PRODUCT_NOT_CONFIGURED: { status: 422, retryable: false },
   SUPPLIER_NOT_CONFIGURED: { status: 422, retryable: false },
   UNSUPPORTED_SUPPLY: { status: 422, retryable: false },
+  /** Billing state missing, unknown, or inconsistent with its state code: GST type cannot be decided. */
+  PLACE_OF_SUPPLY_INVALID: { status: 422, retryable: false },
   GSTIN_INVALID: { status: 422, retryable: false },
   AMOUNT_MISMATCH: { status: 422, retryable: false },
   CREDIT_EXCEEDS_INVOICE: { status: 422, retryable: false },

@@ -1,3 +1,4 @@
+import { isTemplateKey, resolveDesign, type ResolvedDesign, type TemplateKey } from "../pdf/templates/template-design";
 import { z } from "zod";
 import type { Prisma } from "../../generated/prisma/client";
 import type { Db } from "../../infrastructure/database/prisma";
@@ -15,7 +16,7 @@ import { markReservedUsed, takeNextReservedNumber } from "../invoice-series/rese
 import { insertOutbox } from "../outbox/outbox.repository";
 import { calculateInvoice } from "./invoice-calculator.service";
 import { loadProducts, lockEvent } from "./invoice.repository";
-import type { CalculatedInvoice, CustomerSnapshot, PaymentSnapshot, SupplierSnapshot } from "./invoice.types";
+import type { BrandingAssetRef, CalculatedInvoice, CustomerAddress, CustomerSnapshot, PaymentSnapshot, SupplierSnapshot } from "./invoice.types";
 
 export interface IssuanceDeps {
   db: Db;
@@ -27,26 +28,51 @@ export type ProcessOutcome = { kind: "ISSUED"; documentId: string; number: strin
 
 type CustomerInput = z.infer<typeof customerSchema>;
 
+type AddressInput = CustomerInput["billing_address"];
+
+const addressSnapshot = (a: AddressInput): CustomerAddress => ({
+  addressLine1: a.address_line_1,
+  addressLine2: a.address_line_2 ?? null,
+  city: a.city,
+  state: a.state,
+  stateCode: a.state_code,
+  postalCode: a.postal_code,
+  country: a.country,
+});
+
 export function customerSnapshot(c: CustomerInput): CustomerSnapshot {
-  const a = c.billing_address;
   return {
     externalCustomerId: c.external_customer_id,
     name: c.name,
     email: c.email,
     phone: c.phone ?? null,
     gstin: c.gstin ?? null,
-    billingAddress: {
-      addressLine1: a.address_line_1,
-      addressLine2: a.address_line_2 ?? null,
-      city: a.city,
-      state: a.state,
-      stateCode: a.state_code,
-      postalCode: a.postal_code,
-      country: a.country,
-    },
+    billingAddress: addressSnapshot(c.billing_address),
+    shippingAddress: c.shipping_address ? addressSnapshot(c.shipping_address) : null,
   };
 }
 
+/** Prisma include that loads the supplier's current branding assets for the snapshot. */
+/** Supplier relations needed for the invoice snapshot: current images and saved designs. */
+export const SUPPLIER_WITH_ASSETS = { logoAsset: true, stampAsset: true, signatureAsset: true, templateConfigs: true, defaultCustomTemplate: true } as const;
+
+interface AssetRow {
+  id: string;
+  sha256: string;
+  contentType: string;
+  storageKey: string;
+  width: number;
+  height: number;
+}
+
+const assetRef = (a: AssetRow | null | undefined): BrandingAssetRef | null =>
+  a ? { id: a.id, sha256: a.sha256, contentType: a.contentType, storageKey: a.storageKey, width: a.width, height: a.height } : null;
+
+/**
+ * Company details and branding frozen onto the invoice at issue. Asset references point at
+ * content-addressed, never-deleted objects (verified by SHA-256 when rendered), so later settings
+ * changes, replaced images or removed images never alter an issued invoice's PDF.
+ */
 export function supplierSnapshot(s: {
   legalName: string;
   tradeName: string | null;
@@ -60,7 +86,33 @@ export function supplierSnapshot(s: {
   country: string;
   email: string | null;
   phone: string | null;
+  website?: string | null;
+  msmeNumber?: string | null;
+  bankAccountName?: string | null;
+  bankAccountNumber?: string | null;
+  bankIfsc?: string | null;
+  bankName?: string | null;
+  bankBranch?: string | null;
+  invoiceNotes?: string | null;
+  paymentTerms?: string | null;
+  paymentDueDays?: number;
+  signatoryName?: string | null;
+  logoAsset?: AssetRow | null;
+  stampAsset?: AssetRow | null;
+  signatureAsset?: AssetRow | null;
+  invoiceTemplateKey?: string;
+  templateConfigs?: Array<{ templateKey: string; options: unknown }>;
+  defaultCustomTemplate?: { id: string; name: string; baseKey: string; options: unknown } | null;
 }): SupplierSnapshot {
+  const bank = [s.bankAccountName, s.bankAccountNumber, s.bankIfsc, s.bankName, s.bankBranch].some(Boolean)
+    ? {
+        accountName: s.bankAccountName ?? null,
+        accountNumber: s.bankAccountNumber ?? null,
+        ifsc: s.bankIfsc ?? null,
+        bankName: s.bankName ?? null,
+        branch: s.bankBranch ?? null,
+      }
+    : null;
   return {
     legalName: s.legalName,
     tradeName: s.tradeName,
@@ -74,7 +126,31 @@ export function supplierSnapshot(s: {
     country: s.country,
     email: s.email,
     phone: s.phone,
+    website: s.website ?? null,
+    msmeNumber: s.msmeNumber ?? null,
+    bank,
+    invoiceNotes: s.invoiceNotes ?? null,
+    paymentTerms: s.paymentTerms ?? null,
+    paymentDueDays: s.paymentDueDays ?? 0,
+    signatoryName: s.signatoryName ?? null,
+    assets: { logo: assetRef(s.logoAsset), stamp: assetRef(s.stampAsset), signature: assetRef(s.signatureAsset) },
+    template: supplierDesign(s),
   };
+}
+
+/** The supplier's default design with its saved customisation, fully resolved (frozen at issue). */
+export function supplierDesign(s: {
+  invoiceTemplateKey?: string;
+  templateConfigs?: Array<{ templateKey: string; options: unknown }>;
+  defaultCustomTemplate?: { id: string; name: string; baseKey: string; options: unknown } | null;
+}): ResolvedDesign {
+  if (s.defaultCustomTemplate) {
+    const baseKey: TemplateKey = isTemplateKey(s.defaultCustomTemplate.baseKey) ? s.defaultCustomTemplate.baseKey : "classic";
+    const resolved = resolveDesign(baseKey, s.defaultCustomTemplate.options);
+    return { ...resolved, customId: s.defaultCustomTemplate.id, customName: s.defaultCustomTemplate.name };
+  }
+  const key: TemplateKey = isTemplateKey(s.invoiceTemplateKey) ? s.invoiceTemplateKey : "classic";
+  return resolveDesign(key, s.templateConfigs?.find((c) => c.templateKey === key)?.options);
 }
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
@@ -148,15 +224,18 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
         const req: InvoiceRequest = invoiceRequestSchema.parse(event.payload);
         const integration = await tx.integration.findUniqueOrThrow({
           where: { id: event.integration_id },
-          include: { supplier: true },
+          include: { supplier: { include: SUPPLIER_WITH_ASSETS } },
         });
+        // An app may be registered without a supplier; it then issues as the default supplier.
+        const supplier = integration.supplier ?? (await tx.supplier.findFirst({ where: { isDefault: true }, include: SUPPLIER_WITH_ASSETS }));
+        if (!supplier) throw new AppError("SUPPLIER_NOT_CONFIGURED", "No supplier is set for this app and no default supplier is configured");
         const products = await loadProducts(
           tx,
           req.items.map((i) => i.product_code),
         );
         const customer = customerSnapshot(req.customer);
         const calc = calculateInvoice({
-          supplierStateCode: integration.supplier.stateCode,
+          supplierStateCode: supplier.stateCode,
           customer: { gstin: customer.gstin, billingAddress: customer.billingAddress },
           items: req.items,
           products,
@@ -165,12 +244,12 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
           throw new AppError("AMOUNT_MISMATCH", "payment.amount does not equal the computed invoice total");
         }
 
-        const alloc = await allocateNumber(tx, integration.supplierId, "INVOICE", financialYearOf(now), deps.invoicePrefix);
+        const alloc = await allocateNumber(tx, supplier.id, "INVOICE", financialYearOf(now), deps.invoicePrefix);
         lockedAt = alloc.lockedAt;
         const branding = { integrationCode: integration.code, integrationName: integration.name, ...(integration.branding as object) };
         const invoice = await tx.invoice.create({
           data: invoiceData(calc, alloc, {
-            supplierId: integration.supplierId,
+            supplierId: supplier.id,
             integrationId: integration.id,
             eventId,
             adminRequestKey: null,
@@ -178,7 +257,7 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
             issuedAt: now,
             paymentStatus: "PAID",
             customer,
-            supplier: supplierSnapshot(integration.supplier),
+            supplier: supplierSnapshot(supplier),
             branding,
             payment: {
               status: "PAID",
@@ -256,7 +335,14 @@ export async function failEvent(db: Db, eventId: string, code: string, message: 
         error_code: code,
       });
     }
-    await audit(tx, { actorType: "SYSTEM", action: "EVENT_FAILED", entityType: "integration_event", entityId: eventId, details: { code }, requestId: event.request_id });
+    await audit(tx, {
+      actorType: "SYSTEM",
+      action: "EVENT_FAILED",
+      entityType: "integration_event",
+      entityId: eventId,
+      details: { code },
+      requestId: event.request_id,
+    });
   });
   return { kind: "FAILED", code };
 }
@@ -295,7 +381,7 @@ export async function issueReservedInvoice(
   try {
     return await withTransaction(deps.db, async (tx: Tx) => {
       const { reservedNumber, series } = await takeNextReservedNumber(tx, reservationId, now);
-      const supplier = await tx.supplier.findUniqueOrThrow({ where: { id: series.supplierId } });
+      const supplier = await tx.supplier.findUniqueOrThrow({ where: { id: series.supplierId }, include: SUPPLIER_WITH_ASSETS });
       const products = await loadProducts(
         tx,
         input.items.map((i) => i.product_code),

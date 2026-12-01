@@ -1,9 +1,9 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { metrics } from "../../infrastructure/monitoring/metrics";
 import { sha256Hex } from "../../shared/security/hmac";
-import { DocumentConsistencyError, type DocumentStorage, type PutPdfOptions, type StoredObject } from "./storage.types";
+import { DocumentConsistencyError, ObjectTooLargeError, type DocumentStorage, type PutPdfOptions, type StoredObject } from "./storage.types";
 
 /**
  * Write-once local storage with the same contract as S3DocumentStorage (O_EXCL create instead
@@ -23,12 +23,26 @@ export class FilesystemDocumentStorage implements DocumentStorage {
   }
 
   async putPdfOnce(key: string, body: Buffer, sha256: string, opts: PutPdfOptions = {}): Promise<StoredObject> {
+    return this.putOnce(key, body, sha256, { sha256, sourceSha256: opts.sourceSha256 ?? null });
+  }
+
+  async putObjectOnce(key: string, body: Buffer, sha256: string, contentType: string): Promise<StoredObject> {
+    return this.putOnce(key, body, sha256, { sha256, contentType });
+  }
+
+  async getObject(key: string, maxBytes: number): Promise<Buffer> {
+    const path = this.pathFor(key);
+    if ((await stat(path)).size > maxBytes) throw new ObjectTooLargeError(key, maxBytes);
+    return readFile(path);
+  }
+
+  private async putOnce(key: string, body: Buffer, sha256: string, meta: Record<string, string | null>): Promise<StoredObject> {
     if (sha256Hex(body) !== sha256) throw new Error("putPdfOnce: sha256 does not match the body");
     const path = this.pathFor(key);
     await mkdir(dirname(path), { recursive: true });
     try {
       await writeFile(path, body, { flag: "wx" });
-      await writeFile(`${path}.meta.json`, JSON.stringify({ sha256, sourceSha256: opts.sourceSha256 ?? null }), { flag: "wx" });
+      await writeFile(`${path}.meta.json`, JSON.stringify(meta), { flag: "wx" });
       return { key, sha256, created: true, verification: "UPLOADED" };
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;

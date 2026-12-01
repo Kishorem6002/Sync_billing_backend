@@ -11,6 +11,8 @@ import { DocumentConsistencyError, DocumentTooLargeError, type DocumentStorage, 
 import { pinPdfTimestamps } from "./pdf-normalize";
 import type { PdfRenderer } from "./pdf-renderer.service";
 import { renderDocumentHtml, type DocumentView } from "./templates/document.template";
+import { designFromSnapshot } from "./templates/template-design";
+import { assetDataUri } from "../catalog/branding.service";
 
 export interface PdfDeps {
   db: Db;
@@ -22,8 +24,30 @@ export interface PdfDeps {
 }
 
 export const DEFAULT_MAX_PDF_BYTES = 5 * 1024 * 1024;
-/** Template input bound. Requests are at most 256 KiB and 100 lines, so real documents are far smaller. */
-export const MAX_HTML_BYTES = 2 * 1024 * 1024;
+/**
+ * Template input bound. Requests are at most 256 KiB and 100 lines; up to three embedded branding
+ * images (1 MiB each, about 1.37 MiB as base64) account for the rest.
+ */
+export const MAX_HTML_BYTES = 6 * 1024 * 1024;
+
+/**
+ * The snapshot's logo, stamp and signature as data: URLs. Only the references frozen at issue are
+ * read (content-addressed, write-once objects, SHA-256 verified), never the supplier's current
+ * settings, so re-rendering an issued document always produces the same images.
+ */
+export async function snapshotImages(storage: DocumentStorage, supplier: SupplierSnapshot): Promise<DocumentView["images"]> {
+  const a = supplier.assets;
+  if (!a) return {};
+  const [logo, stamp, signature] = await Promise.all([assetDataUri(storage, a.logo), assetDataUri(storage, a.stamp), assetDataUri(storage, a.signature)]);
+  return { ...(logo && { logo }), ...(stamp && { stamp }), ...(signature && { signature }) };
+}
+
+/** Invoice date plus the snapshotted payment terms (days), as "YYYY-MM-DD". */
+export function dueDateOf(invoiceDate: Date, supplier: SupplierSnapshot): string {
+  const d = new Date(invoiceDate.getTime());
+  d.setUTCDate(d.getUTCDate() + (supplier.paymentDueDays ?? 0));
+  return toIsoDate(d);
+}
 
 /**
  * Render -> size check -> deterministic bytes -> hash -> write-once store. Nothing here touches
@@ -34,7 +58,12 @@ export const MAX_HTML_BYTES = 2 * 1024 * 1024;
  * references, timestamps are pinned in that buffer (no copy), and the same bytes are hashed and
  * uploaded. The HTML is hashed before rendering so the string is not kept alive during upload.
  */
-export async function renderAndStore(deps: Pick<PdfDeps, "renderer" | "storage" | "maxPdfBytes">, key: string, view: DocumentView, issuedAt: Date): Promise<StoredObject> {
+export async function renderAndStore(
+  deps: Pick<PdfDeps, "renderer" | "storage" | "maxPdfBytes">,
+  key: string,
+  view: DocumentView,
+  issuedAt: Date,
+): Promise<StoredObject> {
   const limit = deps.maxPdfBytes ?? DEFAULT_MAX_PDF_BYTES;
   let html: string | undefined = renderDocumentHtml(view);
   const htmlBytes = Buffer.byteLength(html);
@@ -72,11 +101,18 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
   const invoice = await deps.db.invoice.findUnique({ where: { id: documentId }, include: { lines: { orderBy: { lineNo: "asc" } }, series: true } });
   if (invoice) {
     if (invoice.documentStatus === "GENERATED") return "ALREADY_DONE";
+    const supplier = invoice.supplierSnapshot as unknown as SupplierSnapshot;
     const view: DocumentView = {
       title: "Tax Invoice",
       number: invoice.number,
       date: toIsoDate(invoice.invoiceDate),
-      supplier: invoice.supplierSnapshot as unknown as SupplierSnapshot,
+      dueDate: dueDateOf(invoice.invoiceDate, supplier),
+      supplier,
+      // The design frozen at issue; later template edits never reach an issued invoice.
+      design: designFromSnapshot(supplier.template, (invoice.brandingSnapshot as DocumentView["branding"] | null)?.accentColor),
+      images: await snapshotImages(deps.storage, supplier),
+      // State at issue: a paid invoice owes nothing; an unpaid one owes its total.
+      balanceDue: invoice.paymentStatus === "PAID" ? 0n : invoice.totalAmount,
       customer: invoice.customer as unknown as CustomerSnapshot,
       branding: invoice.brandingSnapshot as DocumentView["branding"],
       placeOfSupply: invoice.placeOfSupply,
@@ -89,21 +125,25 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
     if (!stored.created) metrics.inc("pdf_reconciled_existing_total");
     // Reconciliation is safe to repeat: the guarded update matches at most once, so the
     // document callback below is created exactly once even with duplicate jobs or retries.
-    await withTransaction(deps.db, async (tx) => {
-      const res = await tx.invoice.updateMany({
-        where: { id: invoice.id, documentStatus: { not: "GENERATED" } },
-        data: { documentStatus: "GENERATED", pdfS3Key: stored.key, pdfSha256: stored.sha256, pdfGeneratedAt: new Date() },
-      });
-      if (res.count === 1 && invoice.integrationId && invoice.sourceTransactionId) {
-        await createCallbackInTx(tx, invoice.integrationId, "invoice.document.generated", {
-          source_transaction_id: invoice.sourceTransactionId,
-          invoice_id: invoice.id,
-          invoice_number: invoice.number,
-          invoice_status: invoice.status,
-          document_status: "GENERATED",
+    await withTransaction(
+      deps.db,
+      async (tx) => {
+        const res = await tx.invoice.updateMany({
+          where: { id: invoice.id, documentStatus: { not: "GENERATED" } },
+          data: { documentStatus: "GENERATED", pdfS3Key: stored.key, pdfSha256: stored.sha256, pdfGeneratedAt: new Date() },
         });
-      }
-    }, { name: "record_document" });
+        if (res.count === 1 && invoice.integrationId && invoice.sourceTransactionId) {
+          await createCallbackInTx(tx, invoice.integrationId, "invoice.document.generated", {
+            source_transaction_id: invoice.sourceTransactionId,
+            invoice_id: invoice.id,
+            invoice_number: invoice.number,
+            invoice_status: invoice.status,
+            document_status: "GENERATED",
+          });
+        }
+      },
+      { name: "record_document" },
+    );
     metrics.inc("documents_generated_total", { type: "invoice" });
     return "GENERATED";
   }
@@ -121,6 +161,9 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
     date: toIsoDate(note.noteDate),
     reference: { label: "Against invoice", value: `${inv.number} dated ${toIsoDate(inv.invoiceDate)}` },
     supplier: inv.supplierSnapshot as unknown as SupplierSnapshot,
+    images: await snapshotImages(deps.storage, inv.supplierSnapshot as unknown as SupplierSnapshot),
+    // A credit note uses the design its invoice was issued with.
+    design: designFromSnapshot((inv.supplierSnapshot as unknown as SupplierSnapshot).template, (inv.brandingSnapshot as DocumentView["branding"] | null)?.accentColor),
     customer: inv.customer as unknown as CustomerSnapshot,
     branding: inv.brandingSnapshot as DocumentView["branding"],
     placeOfSupply: inv.placeOfSupply,

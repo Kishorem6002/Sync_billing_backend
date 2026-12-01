@@ -44,5 +44,14 @@ export const CALLBACK_MAX_RESPONSE_BYTES = 16 * 1024;
 export const OUTBOX_LEASE_SECONDS = 60;
 export const OUTBOX_BATCH_SIZE = 100;
 
+/**
+ * Integration API, per client IP per minute: requests that fail authentication (unknown key, bad
+ * signature, malformed or missing headers). Authenticated requests are refunded as soon as the
+ * HMAC verifies, so they only occupy a slot while being verified. Bounds unauthenticated
+ * API-key lookups and HMAC work to 5/s per IP while leaving wide headroom for concurrent
+ * legitimate requests in verification.
+ */
+export const INTEGRATION_PREAUTH_FAILURES_PER_MIN = 300;
+
 export const ADMIN_LOGIN_MAX_FAILURES = 10;
 export const ADMIN_LOCKOUT_MINUTES = 15;

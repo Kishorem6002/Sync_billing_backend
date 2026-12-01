@@ -27,7 +27,11 @@ export const customerSchema = z.strictObject({
   phone: z.string().trim().max(20).optional(),
   gstin: z.string().trim().toUpperCase().length(15).nullish(),
   billing_address: addressSchema,
+  /** Optional delivery address, shown as "Ship To". Place of supply always follows billing_address. */
+  shipping_address: addressSchema.optional(),
 });
+
+export const BILLING_FREQUENCIES = ["monthly", "quarterly", "annually", "one_time", "none"] as const;
 
 export const itemSchema = z.strictObject({
   product_code: z.string().regex(/^[A-Za-z0-9_.\-]{1,64}$/),
@@ -37,6 +41,14 @@ export const itemSchema = z.strictObject({
   unit_price: money,
   /** Absolute rupee amount off this line's gross value (ASSUMED, decision B-04). */
   discount: money.optional(),
+  /** Display unit, for example pcs, hours, users, seats, subscription. Does not affect amounts. */
+  unit: z.string().trim().min(1).max(20).optional(),
+  /** Subscription cadence. An annual plan is quantity 1 with billing_frequency "annually". */
+  billing_frequency: z.enum(BILLING_FREQUENCIES).optional(),
+  service_period: z
+    .strictObject({ start: z.iso.date(), end: z.iso.date() })
+    .refine((p) => p.start <= p.end, { message: "start must be on or before end", path: ["end"] })
+    .optional(),
 });
 
 /** Request body of POST /api/v1/integrations/invoices (contract: app integration guide §1). */

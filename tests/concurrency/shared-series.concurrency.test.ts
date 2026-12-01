@@ -291,6 +291,7 @@ describe.skipIf(!hasDb)("shared invoice series across applications (PostgreSQL)"
       code: "MISBOUND_APP",
       name: "Misbound app",
       supplierId: other.id,
+      callbackUrl: "https://misbound.example.com/hook",
       permissions: ["invoices:create"],
       branding: {},
     });

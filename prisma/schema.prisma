@@ -84,6 +84,20 @@ enum PaymentStatus {
   UNPAID
 }
 
+enum BrandingAssetKind {
+  LOGO
+  STAMP
+  SIGNATURE
+}
+
+enum BillingFrequency {
+  MONTHLY
+  QUARTERLY
+  ANNUALLY
+  ONE_TIME
+  NONE
+}
+
 enum SupplyType {
   INTRA_STATE
   INTER_STATE
@@ -137,11 +151,94 @@ model Supplier {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  series       InvoiceSeries[]
-  integrations Integration[]
-  invoices     Invoice[]
+  /// Invoice template details. Snapshotted onto every invoice at issue, with the branding assets.
+  website           String?
+  msmeNumber        String? @map("msme_number")
+  bankAccountName   String? @map("bank_account_name")
+  bankAccountNumber String? @map("bank_account_number")
+  bankIfsc          String? @map("bank_ifsc")
+  bankName          String? @map("bank_name")
+  bankBranch        String? @map("bank_branch")
+  invoiceNotes      String? @map("invoice_notes")
+  paymentTerms      String? @map("payment_terms")
+  paymentDueDays    Int     @default(0) @map("payment_due_days")
+  signatoryName     String? @map("signatory_name")
+  logoAssetId       String? @map("logo_asset_id") @db.Uuid
+  stampAssetId      String? @map("stamp_asset_id") @db.Uuid
+  signatureAssetId  String? @map("signature_asset_id") @db.Uuid
+
+  series         InvoiceSeries[]
+  integrations   Integration[]
+  invoices       Invoice[]
+  brandingAssets BrandingAsset[] @relation("SupplierAssets")
+  /// Default invoice design (classic, modern, corporate, elegant, bold).
+  invoiceTemplateKey      String                  @default("classic") @map("invoice_template_key")
+  defaultCustomTemplateId String?                 @map("default_custom_template_id") @db.Uuid
+  templateConfigs         InvoiceTemplateConfig[]
+  customTemplates         CustomInvoiceTemplate[] @relation("SupplierCustomTemplates")
+  defaultCustomTemplate   CustomInvoiceTemplate?  @relation("SupplierDefaultCustomTemplate", fields: [defaultCustomTemplateId], references: [id], onDelete: SetNull)
+  logoAsset      BrandingAsset?  @relation("SupplierLogo", fields: [logoAssetId], references: [id])
+  stampAsset     BrandingAsset?  @relation("SupplierStamp", fields: [stampAssetId], references: [id])
+  signatureAsset BrandingAsset?  @relation("SupplierSignature", fields: [signatureAssetId], references: [id])
 
   @@map("supplier")
+}
+
+/// Uploaded logo, stamp or signature image. Content-addressed and immutable (a trigger forbids
+/// UPDATE and DELETE), so invoices that snapshotted an asset always re-render identically.
+/// Saved customisation of one invoice template for one supplier (mutable settings; invoices
+/// freeze the resolved design in their supplier snapshot at issue).
+model InvoiceTemplateConfig {
+  supplierId  String   @map("supplier_id") @db.Uuid
+  templateKey String   @map("template_key")
+  options     Json
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  updatedById String?  @map("updated_by_id") @db.Uuid
+  supplier    Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@id([supplierId, templateKey])
+  @@map("invoice_template_config")
+}
+
+/// User-created/duplicated custom invoice template owned by a supplier.
+model CustomInvoiceTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  supplierId  String   @map("supplier_id") @db.Uuid
+  name        String
+  baseKey     String   @map("base_key")
+  options     Json
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdById String?  @map("created_by_id") @db.Uuid
+  updatedById String?  @map("updated_by_id") @db.Uuid
+
+  supplier  Supplier   @relation("SupplierCustomTemplates", fields: [supplierId], references: [id], onDelete: Restrict)
+  defaultOf Supplier[] @relation("SupplierDefaultCustomTemplate")
+
+  @@index([supplierId])
+  @@map("custom_invoice_template")
+}
+
+model BrandingAsset {
+  id          String            @id @default(uuid()) @db.Uuid
+  supplierId  String            @map("supplier_id") @db.Uuid
+  kind        BrandingAssetKind
+  contentType String            @map("content_type")
+  sha256      String            @db.Char(64)
+  storageKey  String            @map("storage_key")
+  byteSize    Int               @map("byte_size")
+  width       Int
+  height      Int
+  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  createdById String?           @map("created_by_id") @db.Uuid
+
+  supplier    Supplier   @relation("SupplierAssets", fields: [supplierId], references: [id])
+  logoOf      Supplier[] @relation("SupplierLogo")
+  stampOf     Supplier[] @relation("SupplierStamp")
+  signatureOf Supplier[] @relation("SupplierSignature")
+
+  @@index([supplierId])
+  @@map("branding_asset")
 }
 
 /// GST catalogue managed by finance. Apps send product_code; rate and HSN/SAC come from here.
@@ -150,7 +247,7 @@ model Product {
   code        String   @unique
   name        String
   hsnSac      String   @map("hsn_sac")
-  gstRateBp   Int      @map("gst_rate_bp")
+  gstRateBp   Int      @default(1800) @map("gst_rate_bp")
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
@@ -164,7 +261,9 @@ model Integration {
   name              String
   description       String?
   status            IntegrationStatus @default(PENDING)
-  supplierId        String            @map("supplier_id") @db.Uuid
+  /// Optional: an app can be registered before any supplier exists. When null, invoices for the
+  /// app use the default supplier at issue time.
+  supplierId        String?           @map("supplier_id") @db.Uuid
   callbackUrl       String?           @map("callback_url")
   permissions       String[]
   branding          Json              @default("{}")
@@ -173,7 +272,7 @@ model Integration {
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  supplier  Supplier           @relation(fields: [supplierId], references: [id])
+  supplier  Supplier?          @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   apiKeys   IntegrationApiKey[]
   events    IntegrationEvent[]
   invoices  Invoice[]
@@ -371,6 +470,11 @@ model InvoiceLine {
   sgstAmount   BigInt  @map("sgst_amount")
   igstAmount   BigInt  @map("igst_amount")
   totalAmount  BigInt  @map("total_amount")
+  /// Free text such as pcs, hours, users, seats, subscription. Null on lines issued before it existed.
+  unit               String?
+  billingFrequency   BillingFrequency? @map("billing_frequency")
+  servicePeriodStart DateTime?         @map("service_period_start") @db.Date
+  servicePeriodEnd   DateTime?         @map("service_period_end") @db.Date
 
   invoice         Invoice          @relation(fields: [invoiceId], references: [id])
   creditNoteLines CreditNoteLine[]

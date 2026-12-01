@@ -11,6 +11,8 @@ export interface KeyValueStore {
   setIfAbsent(key: string, ttlSeconds: number): Promise<boolean>;
   /** INCR with expiry set on first increment. Returns the new count. */
   incrementWindow(key: string, ttlSeconds: number): Promise<number>;
+  /** DECR with expiry set if the key has none (a refund never leaves an immortal key). Returns the new count. */
+  decrementWindow(key: string, ttlSeconds: number): Promise<number>;
   get(key: string): Promise<string | null>;
   set(key: string, value: string, ttlSeconds: number): Promise<void>;
   del(key: string): Promise<void>;
@@ -48,6 +50,14 @@ export class RedisKeyValueStore implements KeyValueStore {
     const [inc, exp] = res as [[Error | null, unknown], [Error | null, unknown]];
     if (inc[0] || exp[0]) throw inc[0] ?? exp[0];
     return Number(inc[1]);
+  }
+
+  async decrementWindow(key: string, ttlSeconds: number) {
+    const res = await metrics.time("redis_op_ms", () => this.redis.multi().decr(key).expire(key, ttlSeconds, "NX").exec(), { op: "decr_window" });
+    if (!res || res.length !== 2) throw new Error("Redis transaction aborted");
+    const [dec, exp] = res as [[Error | null, unknown], [Error | null, unknown]];
+    if (dec[0] || exp[0]) throw dec[0] ?? exp[0];
+    return Number(dec[1]);
   }
 
   get(key: string) {
@@ -106,6 +116,13 @@ export class MemoryKeyValueStore implements KeyValueStore {
   async incrementWindow(key: string, ttlSeconds: number) {
     const e = this.live(key);
     const next = (e ? Number(e.value) : 0) + 1;
+    this.data.set(key, { value: String(next), expiresAt: e?.expiresAt ?? Date.now() + ttlSeconds * 1000 });
+    return next;
+  }
+
+  async decrementWindow(key: string, ttlSeconds: number) {
+    const e = this.live(key);
+    const next = (e ? Number(e.value) : 0) - 1;
     this.data.set(key, { value: String(next), expiresAt: e?.expiresAt ?? Date.now() + ttlSeconds * 1000 });
     return next;
   }

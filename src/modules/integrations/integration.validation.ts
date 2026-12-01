@@ -12,19 +12,17 @@ export const createIntegrationSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(500).optional(),
   supplierId: z.uuid().optional(),
-  callbackUrl: z.string().max(500).optional(),
+  callbackUrl: z.string().trim().min(1, "Callback URL is required").max(500),
   permissions,
   branding: brandingSchema.default({}),
-  rateLimitPerMin: z.number().int().min(1).max(100_000).optional(),
 });
 
 export const updateIntegrationSchema = z.strictObject({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().max(500).nullable().optional(),
-  callbackUrl: z.string().max(500).nullable().optional(),
+  callbackUrl: z.string().trim().min(1, "Callback URL is required").max(500).optional(),
   permissions: permissions.optional(),
   branding: brandingSchema.optional(),
-  rateLimitPerMin: z.number().int().min(1).max(100_000).nullable().optional(),
 });
 
 export const setStatusSchema = z.strictObject({ status: z.enum(["ACTIVE", "DISABLED"]) });

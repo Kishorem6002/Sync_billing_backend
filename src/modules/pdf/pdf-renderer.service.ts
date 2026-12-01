@@ -10,7 +10,8 @@ export interface PdfRenderer {
 
 /** Errors meaning the browser process or its DevTools connection is gone. */
 export const isBrowserGone = (e: unknown) =>
-  (e as Error)?.name === "TargetCloseError" || /Target closed|Session closed|Connection closed|Protocol error.*closed|Browser (has )?disconnected/i.test(String((e as Error)?.message ?? ""));
+  (e as Error)?.name === "TargetCloseError" ||
+  /Target closed|Session closed|Connection closed|Protocol error.*closed|Browser (has )?disconnected/i.test(String((e as Error)?.message ?? ""));
 
 export class PdfRenderTimeoutError extends Error {
   constructor(ms: number) {
@@ -39,8 +40,7 @@ export class PdfRendererBusyError extends Error {
 export async function killProcessTree(proc: ChildProcess | null | undefined, waitMs: number): Promise<void> {
   if (!proc || proc.pid === undefined) return;
   const pid = proc.pid;
-  const exited =
-    proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+  const exited = proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise<void>((resolve) => proc.once("exit", () => resolve()));
   if (process.platform === "win32") {
     await new Promise<void>((resolve) => execFile("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, () => resolve()));
   } else {
@@ -136,7 +136,15 @@ export class PuppeteerPdfRenderer implements PdfRenderer {
 
   private launch(): BrowserSlot {
     metrics.inc("pdf_browser_launches_total");
-    const slot: BrowserSlot = { id: ++this.nextId, browser: Promise.resolve(null as unknown as Browser), renders: 0, active: 0, retiring: false, closing: false, crashed: false };
+    const slot: BrowserSlot = {
+      id: ++this.nextId,
+      browser: Promise.resolve(null as unknown as Browser),
+      renders: 0,
+      active: 0,
+      retiring: false,
+      closing: false,
+      crashed: false,
+    };
     // Earlier browsers still being killed must be gone first (bounded by terminateWaitMs each).
     const dying = [...this.slots].map((s) => s.terminated).filter((p): p is Promise<void> => !!p);
     this.slots.add(slot);

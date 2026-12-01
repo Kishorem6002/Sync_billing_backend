@@ -194,27 +194,31 @@ async function runCell(cell: Cell, c: number, pass: number) {
   const ready = objs.filter(Boolean).slice(0, cell.dlCap ? cell.dlCap(c) : undefined);
   const dlConcurrency = Math.min(c, Math.max(1, ready.length));
   const skipped = (): PhaseResult | null => null;
-  const download = !ready.length ? skipped() : await phase(ready.length, dlConcurrency, cell.size, async (i) => {
-    const o = ready[i]!;
-    const r = await s3.send(new GetObjectCommand({ Bucket: env.S3_INVOICES_BUCKET, Key: o.key }));
-    const t = performance.now();
-    const got = await hashStream(r.Body as Readable);
-    if (got.sha !== o.sha || got.bytes !== cell.size) throw Object.assign(new Error("integrity"), { name: "IntegrityMismatch" });
-    return { bodyStreamMs: performance.now() - t };
-  });
-  const presign = !ready.length ? skipped() : await phase(ready.length, dlConcurrency, cell.size, async (i) => {
-    const o = ready[i]!;
-    const t = performance.now();
-    const { url } = await storage.presignedGetUrl(o.key, "perf.pdf", 120);
-    const presignMs = performance.now() - t;
-    const tf = performance.now();
-    const res = await fetch(url);
-    if (!res.ok || !res.body) throw Object.assign(new Error(`presigned GET ${res.status}`), { name: `HTTP_${res.status}` });
-    const ttfbMs = performance.now() - tf;
-    const got = await hashStream(Readable.fromWeb(res.body as never));
-    if (got.sha !== o.sha) throw Object.assign(new Error("integrity"), { name: "IntegrityMismatch" });
-    return { presignMs, fetchTtfbMs: ttfbMs, fetchTotalMs: performance.now() - tf };
-  });
+  const download = !ready.length
+    ? skipped()
+    : await phase(ready.length, dlConcurrency, cell.size, async (i) => {
+        const o = ready[i]!;
+        const r = await s3.send(new GetObjectCommand({ Bucket: env.S3_INVOICES_BUCKET, Key: o.key }));
+        const t = performance.now();
+        const got = await hashStream(r.Body as Readable);
+        if (got.sha !== o.sha || got.bytes !== cell.size) throw Object.assign(new Error("integrity"), { name: "IntegrityMismatch" });
+        return { bodyStreamMs: performance.now() - t };
+      });
+  const presign = !ready.length
+    ? skipped()
+    : await phase(ready.length, dlConcurrency, cell.size, async (i) => {
+        const o = ready[i]!;
+        const t = performance.now();
+        const { url } = await storage.presignedGetUrl(o.key, "perf.pdf", 120);
+        const presignMs = performance.now() - t;
+        const tf = performance.now();
+        const res = await fetch(url);
+        if (!res.ok || !res.body) throw Object.assign(new Error(`presigned GET ${res.status}`), { name: `HTTP_${res.status}` });
+        const ttfbMs = performance.now() - tf;
+        const got = await hashStream(Readable.fromWeb(res.body as never));
+        if (got.sha !== o.sha) throw Object.assign(new Error("integrity"), { name: "IntegrityMismatch" });
+        return { presignMs, fetchTtfbMs: ttfbMs, fetchTotalMs: performance.now() - tf };
+      });
   return { size: cell.name, bytes: cell.size, concurrency: c, downloadConcurrency: ready.length ? dlConcurrency : 0, pass, upload, download, presign };
 }
 
@@ -255,9 +259,12 @@ async function main() {
       for (const c of cell.levels) {
         const r = await runCell(cell, c, pass);
         results.push(r);
-        const f = (p: PhaseResult | null) => !p ? "skipped" : `p50 ${p.latencyMs.p50} p95 ${p.latencyMs.p95} ms ${p.throughputMBps} MB/s err ${p.errorRate} rty ${p.retries}`;
+        const f = (p: PhaseResult | null) =>
+          !p ? "skipped" : `p50 ${p.latencyMs.p50} p95 ${p.latencyMs.p95} ms ${p.throughputMBps} MB/s err ${p.errorRate} rty ${p.retries}`;
         // eslint-disable-next-line no-console
-        console.log(`[pass ${pass}] ${cell.name} c=${c} | up ${f(r.upload)} | get ${f(r.download)} | presigned ${f(r.presign)} | heap ${r.upload.recorder.nodePeak.heapUsedMb}MB rss ${Math.max(r.upload.recorder.nodePeak.rssMb, r.download?.recorder.nodePeak.rssMb ?? 0, r.presign?.recorder.nodePeak.rssMb ?? 0)}MB`);
+        console.log(
+          `[pass ${pass}] ${cell.name} c=${c} | up ${f(r.upload)} | get ${f(r.download)} | presigned ${f(r.presign)} | heap ${r.upload.recorder.nodePeak.heapUsedMb}MB rss ${Math.max(r.upload.recorder.nodePeak.rssMb, r.download?.recorder.nodePeak.rssMb ?? 0, r.presign?.recorder.nodePeak.rssMb ?? 0)}MB`,
+        );
         save(false);
       }
     }

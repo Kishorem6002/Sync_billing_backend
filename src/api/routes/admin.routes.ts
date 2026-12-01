@@ -5,6 +5,7 @@ import { authHandlers } from "../../modules/auth/auth.controller";
 import { adminAuthConfig } from "../../modules/auth/token.service";
 import { adminIntegrationHandlers } from "../../modules/integrations/integration.controller";
 import { ADMIN_BODY_LIMIT } from "../../shared/config/constants";
+import { BRANDING_ASSET_MAX_BYTES } from "../../modules/catalog/branding.service";
 import type { ApiDeps } from "../../shared/types/deps";
 import { csrfProtection, originCheck, requireAdmin } from "../middleware/authentication.middleware";
 import { ADMIN_ROLES, type Permission } from "../../modules/auth/permissions";
@@ -22,7 +23,7 @@ export function adminRoutes(deps: ApiDeps): Router {
     cors({
       origin: deps.env.CORS_ORIGIN,
       credentials: true,
-      methods: ["GET", "POST", "PATCH", "PUT"],
+      methods: ["GET", "POST", "PATCH", "PUT", "DELETE"],
       allowedHeaders: ["Content-Type", "X-CSRF-Token", "Idempotency-Key"],
       maxAge: 600,
     }),
@@ -75,6 +76,27 @@ export function adminRoutes(deps: ApiDeps): Router {
   r.get("/suppliers", can("catalog:read"), a.listSuppliers);
   r.post("/suppliers", can("catalog:manage"), a.createSupplier);
   r.put("/suppliers/:id", can("catalog:manage"), a.updateSupplier);
+  // Branding images: raw image bytes (PNG, JPEG, WebP), validated by content, not by header.
+  // The parser accepts a little more than the limit so an oversize file gets a clear 422.
+  r.get("/suppliers/:id/assets/:kind", can("catalog:read"), a.getSupplierAsset);
+  r.put(
+    "/suppliers/:id/assets/:kind",
+    can("catalog:manage"),
+    express.raw({ type: () => true, limit: BRANDING_ASSET_MAX_BYTES + 64 * 1024 }),
+    a.uploadSupplierAsset,
+  );
+  r.post("/suppliers/:id/assets/:kind/remove", can("catalog:manage"), a.removeSupplierAsset);
+  // Invoice template gallery: designs per supplier, plus a preview rendered by the PDF template.
+  r.get("/suppliers/:id/invoice-templates", can("catalog:read"), a.listInvoiceTemplates);
+  r.post("/suppliers/:id/invoice-templates/custom", can("catalog:manage"), a.createCustomInvoiceTemplate);
+  r.patch("/suppliers/:id/invoice-templates/custom/:templateId", can("catalog:manage"), a.updateCustomInvoiceTemplate);
+  r.delete("/suppliers/:id/invoice-templates/custom/:templateId", can("catalog:manage"), a.deleteCustomInvoiceTemplate);
+  r.post("/suppliers/:id/invoice-templates/custom/:templateId/default", can("catalog:manage"), a.setDefaultCustomInvoiceTemplate);
+  r.post("/suppliers/:id/invoice-templates/duplicate", can("catalog:manage"), a.duplicateInvoiceTemplate);
+  r.put("/suppliers/:id/invoice-templates/:key", can("catalog:manage"), a.saveInvoiceTemplate);
+  r.post("/suppliers/:id/invoice-templates/:key/reset", can("catalog:manage"), a.resetInvoiceTemplate);
+  r.post("/suppliers/:id/invoice-templates/:key/default", can("catalog:manage"), a.setDefaultInvoiceTemplate);
+  r.post("/invoice-templates/preview", can("catalog:read"), a.previewInvoiceTemplate);
   r.get("/products", can("catalog:read"), a.listProducts);
   r.post("/products", can("catalog:manage"), a.createProduct);
   r.patch("/products/:id", can("catalog:manage"), a.updateProduct);

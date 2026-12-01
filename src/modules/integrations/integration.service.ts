@@ -90,10 +90,10 @@ export async function verifySignedRequest(
   };
 }
 
-async function defaultSupplierId(db: Db): Promise<string> {
+/** The default supplier's id, or null when none is configured yet (registration does not need one). */
+async function defaultSupplierId(db: Db): Promise<string | null> {
   const s = await db.supplier.findFirst({ where: { isDefault: true }, select: { id: true } });
-  if (!s) throw new AppError("SUPPLIER_NOT_CONFIGURED", "No default supplier is configured");
-  return s.id;
+  return s?.id ?? null;
 }
 
 /** Registers an integration and issues its first credentials. Secrets are returned once, never stored in plaintext. */
@@ -102,7 +102,7 @@ export async function createIntegration(
   actor: AdminActor,
   input: z.infer<typeof createIntegrationSchema>,
 ): Promise<{ integration: unknown; credentials: Required<IssuedCredentials> }> {
-  if (input.callbackUrl) assertCallbackUrl(input.callbackUrl, deps.callbackPolicy);
+  assertCallbackUrl(input.callbackUrl, deps.callbackPolicy);
   const supplierId = input.supplierId ?? (await defaultSupplierId(deps.db));
   const keyId = generateKeyId(input.code, deps.appEnv);
   const apiSecret = generateApiSecret();
@@ -116,10 +116,10 @@ export async function createIntegration(
           name: input.name,
           description: input.description ?? null,
           supplierId,
-          callbackUrl: input.callbackUrl ?? null,
+          callbackUrl: input.callbackUrl,
           permissions: input.permissions,
           branding: input.branding as Prisma.InputJsonValue,
-          rateLimitPerMin: input.rateLimitPerMin ?? null,
+          rateLimitPerMin: null,
           webhookSecretEnc: deps.cipher.encrypt(webhookSecret),
           apiKeys: { create: { keyId, secretEnc: deps.cipher.encrypt(apiSecret) } },
         },
@@ -136,7 +136,7 @@ export async function createIntegration(
 }
 
 export async function updateIntegration(deps: IntegrationDeps, actor: AdminActor, id: string, input: z.infer<typeof updateIntegrationSchema>) {
-  if (input.callbackUrl) assertCallbackUrl(input.callbackUrl, deps.callbackPolicy);
+  if (input.callbackUrl !== undefined) assertCallbackUrl(input.callbackUrl, deps.callbackPolicy);
   return withTransaction(deps.db, async (tx) => {
     const existing = await tx.integration.findUnique({ where: { id }, select: { id: true } });
     if (!existing) throw new AppError("NOT_FOUND", "Integration not found");
@@ -148,7 +148,6 @@ export async function updateIntegration(deps: IntegrationDeps, actor: AdminActor
         ...(input.callbackUrl !== undefined && { callbackUrl: input.callbackUrl }),
         ...(input.permissions !== undefined && { permissions: input.permissions }),
         ...(input.branding !== undefined && { branding: input.branding as Prisma.InputJsonValue }),
-        ...(input.rateLimitPerMin !== undefined && { rateLimitPerMin: input.rateLimitPerMin }),
       },
       select: integrationPublicSelect,
     });

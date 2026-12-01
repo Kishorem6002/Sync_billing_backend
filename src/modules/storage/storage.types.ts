@@ -26,6 +26,25 @@ export interface DocumentStorage {
   putPdfOnce(key: string, body: Buffer, sha256: string, opts?: PutPdfOptions): Promise<StoredObject>;
   /** Short-lived, read-only link. */
   presignedGetUrl(key: string, filename: string, ttlSeconds: number): Promise<{ url: string; expiresAt: Date }>;
+  /**
+   * Write-once upload of a non-PDF object (branding images), with the same never-overwrite and
+   * hash-verification contract as putPdfOnce. Optional so narrow test doubles stay valid; both
+   * real drivers implement it.
+   */
+  putObjectOnce?(key: string, body: Buffer, sha256: string, contentType: string): Promise<StoredObject>;
+  /** Reads a whole object, refusing anything larger than `maxBytes`. */
+  getObject?(key: string, maxBytes: number): Promise<Buffer>;
+}
+
+/** The stored object exceeds the caller's limit (never read into memory beyond it). */
+export class ObjectTooLargeError extends Error {
+  constructor(
+    readonly key: string,
+    readonly limit: number,
+  ) {
+    super(`Object ${key} exceeds ${limit} bytes`);
+    this.name = "ObjectTooLargeError";
+  }
 }
 
 /**

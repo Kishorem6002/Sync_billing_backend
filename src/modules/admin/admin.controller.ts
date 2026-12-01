@@ -14,6 +14,25 @@ import {
   upsertSupplier,
   updateProduct,
 } from "../catalog/catalog.service";
+import { currentAssetContent, parseAssetKind, removeBrandingAsset, uploadBrandingAsset } from "../catalog/branding.service";
+import {
+  createCustomTemplate,
+  createCustomTemplateSchema,
+  deleteCustomTemplate,
+  duplicateTemplate,
+  duplicateTemplateSchema,
+  listTemplates,
+  parseTemplateKey,
+  previewSchema,
+  previewTemplate,
+  resetTemplate,
+  saveTemplate,
+  saveTemplateSchema,
+  setDefaultCustomTemplate,
+  setDefaultTemplate,
+  updateCustomTemplate,
+  updateCustomTemplateSchema,
+} from "../catalog/invoice-template.service";
 import { actorOf } from "../integrations/integration.controller";
 import { createReservation, createReservationSchema, voidReservedNumbers, voidReservedSchema } from "../invoice-series/reservation.service";
 import { listSeries, seriesRegister } from "../invoice-series/series.service";
@@ -85,6 +104,59 @@ export const adminHandlers = (deps: ApiDeps) => {
           ...(req.query["default"] === "true" && { makeDefault: true }),
         }),
       )) as H,
+
+    // ---- company branding images (logo, stamp, signature) ----
+    getSupplierAsset: (async (req, res) => {
+      const { body, contentType } = await currentAssetContent(deps, uuidParam(req, "id"), parseAssetKind(req.params["kind"] as string));
+      res.set({
+        "Content-Type": contentType,
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'",
+      });
+      res.send(body);
+    }) as H,
+    uploadSupplierAsset: (async (req, res) =>
+      void res.json(
+        await uploadBrandingAsset(
+          { db: deps.db, storage: deps.storage, appEnv: deps.env.APP_ENV },
+          actorOf(req),
+          uuidParam(req, "id"),
+          parseAssetKind(req.params["kind"] as string),
+          req.body,
+          req.get("content-type"),
+        ),
+      )) as H,
+    removeSupplierAsset: (async (req, res) =>
+      void res.json(await removeBrandingAsset(deps.db, actorOf(req), uuidParam(req, "id"), parseAssetKind(req.params["kind"] as string)))) as H,
+
+    // ---- invoice template gallery ----
+    listInvoiceTemplates: (async (req, res) => void res.json(await listTemplates(deps.db, uuidParam(req, "id")))) as H,
+    saveInvoiceTemplate: (async (req, res) =>
+      void res.json(
+        await saveTemplate(deps.db, actorOf(req), uuidParam(req, "id"), parseTemplateKey(req.params["key"] as string), parseBody(req, saveTemplateSchema)),
+      )) as H,
+    resetInvoiceTemplate: (async (req, res) =>
+      void res.json(await resetTemplate(deps.db, actorOf(req), uuidParam(req, "id"), parseTemplateKey(req.params["key"] as string)))) as H,
+    setDefaultInvoiceTemplate: (async (req, res) =>
+      void res.json(await setDefaultTemplate(deps.db, actorOf(req), uuidParam(req, "id"), parseTemplateKey(req.params["key"] as string)))) as H,
+    createCustomInvoiceTemplate: (async (req, res) =>
+      void res.status(201).json(await createCustomTemplate(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, createCustomTemplateSchema)))) as H,
+    updateCustomInvoiceTemplate: (async (req, res) =>
+      void res.json(
+        await updateCustomTemplate(deps.db, actorOf(req), uuidParam(req, "id"), uuidParam(req, "templateId"), parseBody(req, updateCustomTemplateSchema)),
+      )) as H,
+    duplicateInvoiceTemplate: (async (req, res) =>
+      void res.status(201).json(await duplicateTemplate(deps.db, actorOf(req), uuidParam(req, "id"), parseBody(req, duplicateTemplateSchema)))) as H,
+    deleteCustomInvoiceTemplate: (async (req, res) =>
+      void res.json(await deleteCustomTemplate(deps.db, actorOf(req), uuidParam(req, "id"), uuidParam(req, "templateId")))) as H,
+    setDefaultCustomInvoiceTemplate: (async (req, res) =>
+      void res.json(await setDefaultCustomTemplate(deps.db, actorOf(req), uuidParam(req, "id"), uuidParam(req, "templateId")))) as H,
+    previewInvoiceTemplate: (async (req, res) => {
+      const out = await previewTemplate({ db: deps.db, storage: deps.storage }, parseBody(req, previewSchema));
+      res.set("Cache-Control", "private, no-store");
+      res.json({ html: out.html, sampleCompany: out.sampleCompany, placeholders: out.placeholders });
+    }) as H,
 
     // ---- series, reservations, register ----
     listSeries: (async (_req, res) => void res.json({ items: await listSeries(deps.db) })) as H,
