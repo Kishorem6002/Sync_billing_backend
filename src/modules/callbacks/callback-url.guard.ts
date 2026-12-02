@@ -12,11 +12,22 @@ import { AppError } from "../../shared/errors/app.error";
 
 export interface CallbackUrlPolicy {
   privateHostSuffixes: string[];
+  /** Permitted only in local development (APP_ENV=development) for localhost webhook testing. */
+  allowLocalhostHttp?: boolean;
 }
 
 export function isPrivateHostAllowed(hostname: string, policy: CallbackUrlPolicy): boolean {
   const h = hostname.toLowerCase();
   return policy.privateHostSuffixes.some((s) => s.length > 1 && h.endsWith(s) && h.length > s.length);
+}
+
+function isLocalhostAllowed(hostname: string, policy: CallbackUrlPolicy): boolean {
+  return !!policy.allowLocalhostHttp && hostname.toLowerCase() === "localhost";
+}
+
+function isLoopbackAddress(ip: string): boolean {
+  const v = ip.toLowerCase();
+  return v === "127.0.0.1" || v === "::1" || v === "::ffff:127.0.0.1";
 }
 
 export function assertCallbackUrl(raw: string, policy: CallbackUrlPolicy): URL {
@@ -28,7 +39,7 @@ export function assertCallbackUrl(raw: string, policy: CallbackUrlPolicy): URL {
   }
   if (url.username || url.password) throw new AppError("VALIDATION_FAILED", "Callback URL must not contain credentials");
   if (url.hash) throw new AppError("VALIDATION_FAILED", "Callback URL must not contain a fragment");
-  const privateHost = isPrivateHostAllowed(url.hostname, policy);
+  const privateHost = isPrivateHostAllowed(url.hostname, policy) || isLocalhostAllowed(url.hostname, policy);
   if (url.protocol === "http:" && !privateHost) {
     throw new AppError("VALIDATION_FAILED", "Callback URL must use https (http is allowed only for private network hosts)");
   }
@@ -91,6 +102,7 @@ export function isPublicAddress(ip: string): boolean {
 
 export function isAddressAllowed(hostname: string, ip: string, policy: CallbackUrlPolicy): boolean {
   if (isAlwaysBlocked(ip)) return false;
+  if (isLocalhostAllowed(hostname, policy) && isLoopbackAddress(ip)) return true;
   return isPublicAddress(ip) || isPrivateHostAllowed(hostname, policy);
 }
 

@@ -118,19 +118,24 @@ export async function upsertSupplier(db: Db, actor: AdminActor, input: z.infer<t
       issues: [{ path: "state", message: `Must be the state for GST code ${stateCode}` }],
     });
   }
-  return withTransaction(db, async (tx) => {
-    if (opts.id) {
-      const existing = await tx.supplier.findUnique({ where: { id: opts.id }, select: { gstin: true } });
-      if (!existing) throw new AppError("NOT_FOUND", "Supplier not found");
-      // A GSTIN identifies the legal entity and its invoice series; a new GSTIN is a new supplier.
-      if (existing.gstin !== input.gstin) throw new AppError("CONFLICT", "GSTIN cannot be changed; create a new supplier");
-    }
-    if (opts.makeDefault) await tx.supplier.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
-    const data = { ...input, stateCode, ...(opts.makeDefault !== undefined && { isDefault: opts.makeDefault }) };
-    const s = opts.id
-      ? await tx.supplier.update({ where: { id: opts.id }, data })
-      : await tx.supplier.create({ data: { ...data, isDefault: opts.makeDefault ?? false } });
-    await adminAudit(tx, actor, opts.id ? "SUPPLIER_UPDATED" : "SUPPLIER_CREATED", "supplier", s.id, { gstin: input.gstin });
-    return s;
-  });
+  try {
+    return await withTransaction(db, async (tx) => {
+      if (opts.id) {
+        const existing = await tx.supplier.findUnique({ where: { id: opts.id }, select: { gstin: true } });
+        if (!existing) throw new AppError("NOT_FOUND", "Supplier not found");
+        // A GSTIN identifies the legal entity and its invoice series; a new GSTIN is a new supplier.
+        if (existing.gstin !== input.gstin) throw new AppError("CONFLICT", "GSTIN cannot be changed; create a new supplier");
+      }
+      if (opts.makeDefault) await tx.supplier.updateMany({ where: { isDefault: true }, data: { isDefault: false } });
+      const data = { ...input, stateCode, ...(opts.makeDefault !== undefined && { isDefault: opts.makeDefault }) };
+      const s = opts.id
+        ? await tx.supplier.update({ where: { id: opts.id }, data })
+        : await tx.supplier.create({ data: { ...data, isDefault: opts.makeDefault ?? false } });
+      await adminAudit(tx, actor, opts.id ? "SUPPLIER_UPDATED" : "SUPPLIER_CREATED", "supplier", s.id, { gstin: input.gstin });
+      return s;
+    });
+  } catch (e) {
+    if (isUniqueViolation(e)) throw new AppError("CONFLICT", `A supplier with GSTIN ${input.gstin} already exists`);
+    throw e;
+  }
 }

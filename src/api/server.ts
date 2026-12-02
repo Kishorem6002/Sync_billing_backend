@@ -31,7 +31,10 @@ async function main() {
     cipher: new SecretCipher(env.INTEGRATION_SECRET_KEY),
     logger,
     storage: createDocumentStorage(env),
-    callbackPolicy: { privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES },
+    callbackPolicy: {
+      privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES,
+      allowLocalhostHttp: env.APP_ENV === "development" && env.NODE_ENV !== "production",
+    },
     queues,
   });
 

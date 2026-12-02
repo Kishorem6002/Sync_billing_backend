@@ -21,6 +21,8 @@ export function hmacAuthentication(deps: Pick<ApiDeps, "db" | "cipher" | "kv">):
       // originalUrl is the request target exactly as sent (path + query), as the client signed it.
       pathWithQuery: req.originalUrl,
       rawBody,
+      requestId: req.requestId,
+      ip: req.ip,
     }).then(
       (identity) => {
         metrics.observe("hmac_verify_ms", performance.now() - started, { outcome: "ok" });

@@ -8,7 +8,7 @@ import type { SecretCipher } from "../../shared/security/encryption";
 import { canonicalRequest, hmacHex, safeEqualHex } from "../../shared/security/hmac";
 import { claimNonce, NONCE_PATTERN } from "../../shared/security/nonce";
 import { generateApiSecret, generateKeyId, generateWebhookSecret } from "../../shared/security/secrets";
-import { adminAudit, type AdminActor } from "../audit/audit.service";
+import { adminAudit, audit, type AdminActor } from "../audit/audit.service";
 import { assertCallbackUrl, type CallbackUrlPolicy } from "../callbacks/callback-url.guard";
 import { findActiveKey, integrationPublicSelect, touchKey } from "./integration.repository";
 import type { AuthenticatedIntegration, IssuedCredentials } from "./integration.types";
@@ -31,6 +31,8 @@ export interface SignedRequest {
   method: string;
   pathWithQuery: string;
   rawBody: Buffer;
+  requestId?: string;
+  ip?: string;
 }
 
 /**
@@ -77,6 +79,34 @@ export async function verifySignedRequest(
   }
   if (!fresh) throw new AppError("NONCE_REUSED", "Nonce has already been used");
 
+  let effectiveStatus = key.integration.status;
+  if (effectiveStatus === "PENDING") {
+    effectiveStatus = await withTransaction(deps.db, async (tx) => {
+      const activated = await tx.integration.updateMany({
+        where: { id: key.integration.id, status: "PENDING" },
+        data: { status: "ACTIVE" },
+      });
+      if (activated.count > 0) {
+        await audit(tx, {
+          actorType: "INTEGRATION",
+          actorId: key.integration.id,
+          action: "INTEGRATION_AUTO_ACTIVATED",
+          entityType: "integration",
+          entityId: key.integration.id,
+          details: { code: key.integration.code, keyId, route: req.pathWithQuery },
+          requestId: req.requestId ?? null,
+          ip: req.ip ?? null,
+        });
+        return "ACTIVE";
+      }
+      const current = await tx.integration.findUnique({ where: { id: key.integration.id }, select: { status: true } });
+      return current?.status ?? "ACTIVE";
+    });
+    if (effectiveStatus === "DISABLED") {
+      throw new AppError("UNAUTHENTICATED", "Unknown, revoked or disabled API key");
+    }
+  }
+
   void touchKey(deps.db, key.id).catch(() => undefined);
 
   return {
@@ -86,7 +116,7 @@ export async function verifySignedRequest(
     keyId,
     permissions: key.integration.permissions,
     rateLimitPerMin: key.integration.rateLimitPerMin,
-    status: key.integration.status,
+    status: effectiveStatus,
   };
 }
 

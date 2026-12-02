@@ -64,7 +64,10 @@ export function bootstrapWorker(): WorkerDeps {
             maxConcurrentRenders: env.WORKER_PDF_CONCURRENCY,
             maxQueuedRenders: env.PDF_RENDER_QUEUE_MAX,
           }),
-    callbackPolicy: { privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES },
+    callbackPolicy: {
+      privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES,
+      allowLocalhostHttp: env.APP_ENV === "development" && env.NODE_ENV !== "production",
+    },
     issuance: {
       db,
       invoicePrefix: env.INVOICE_SERIES_PREFIX,
