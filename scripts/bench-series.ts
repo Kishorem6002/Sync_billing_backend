@@ -3,13 +3,16 @@
  * series-lock behaviour for N independent series (one supplier per series) under P parallel
  * issuers, using the production issuance code path against PostgreSQL.
  *
- * Destructive: truncates the database. Refuses any database whose name lacks "test".
+ * Destructive: truncates the database. Runs only against a database that passes the benchmark
+ * guard (scripts/lib/benchmark-guard.ts: explicit confirmation, host allowlist, exact name, marker).
  *
  *   TEST_DATABASE_URL=postgresql://.../sync_billing_test npx tsx scripts/bench-series.ts <total> <parallel> <series> [poolMax]
  *
  * Scope: database-level issuance only (event already accepted; no HTTP, Redis, PDF or callbacks).
  * Numbers measured on a developer machine do not transfer to production hardware.
  */
+// Must stay the first import: it snapshots the shell environment before any dotenv file is loaded.
+import { guardBenchmark } from "./lib/benchmark-guard";
 import "../tests/setup-env";
 import { createPrisma } from "../src/infrastructure/database/prisma";
 import { classifyDbError } from "../src/infrastructure/database/transaction";
@@ -25,7 +28,8 @@ function gstin(i: number) {
 
 async function main() {
   const url = process.env["TEST_DATABASE_URL"];
-  if (!url || !/test/i.test(new URL(url).pathname)) throw new Error("Set TEST_DATABASE_URL to a database whose name contains 'test'");
+  if (!url) throw new Error("TEST_DATABASE_URL is required");
+  await guardBenchmark({ script: "bench-series", databaseUrl: url });
   const total = Number(process.argv[2] ?? 5000);
   const parallel = Number(process.argv[3] ?? 16);
   const seriesCount = Number(process.argv[4] ?? 1);

@@ -1,5 +1,6 @@
 import type { Db } from "../../infrastructure/database/prisma";
 import { withTransaction } from "../../infrastructure/database/transaction";
+import { metrics } from "../../infrastructure/monitoring/metrics";
 import { AppError } from "../../shared/errors/app.error";
 import { payloadHash } from "../../shared/utils/canonical-json";
 import { insertOutbox } from "../outbox/outbox.repository";
@@ -22,7 +23,11 @@ export async function acceptEvent(db: Db, input: AcceptEventInput): Promise<Acce
     if (id) await insertOutbox(tx, "PROCESS_EVENT", id);
     return id;
   });
-  if (createdId) return { eventId: createdId, status: "ACCEPTED", created: true };
+  if (createdId) {
+    // Counted after commit, once per new event (idempotent replays and duplicates are not counted).
+    metrics.inc("invoice_events_accepted_total", { type: input.type });
+    return { eventId: createdId, status: "ACCEPTED", created: true };
+  }
 
   const byKey = await findByIdempotencyKey(db, input.integrationId, input.idempotencyKey);
   if (byKey) {

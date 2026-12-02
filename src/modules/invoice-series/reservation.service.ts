@@ -4,7 +4,7 @@ import { isExclusionViolation, withTransaction, type Tx } from "../../infrastruc
 import { AppError } from "../../shared/errors/app.error";
 import { financialYearOf, parseFyCode, toIsoDate } from "../../shared/utils/time";
 import { adminAudit, audit, type AdminActor } from "../audit/audit.service";
-import { seriesPrefix } from "./number-allocator.service";
+import { defaultSeriesShape, SEQUENCE_MAX, seriesPrefix } from "./number-allocator.service";
 import { lockSeries } from "./series.repository";
 
 /** Upper bound per reservation keeps the per-number register small and intentional. */
@@ -17,8 +17,8 @@ export const createReservationSchema = z
       .regex(/^\d{4}$/)
       .optional(),
     supplierId: z.uuid().optional(),
-    startNo: z.number().int().min(1),
-    endNo: z.number().int().min(1),
+    startNo: z.number().int().min(1).max(SEQUENCE_MAX),
+    endNo: z.number().int().min(1).max(SEQUENCE_MAX),
     purpose: z.string().trim().min(3).max(200),
   })
   .refine((v) => v.endNo >= v.startNo, { message: "endNo must be >= startNo", path: ["endNo"] })
@@ -46,7 +46,9 @@ export async function createReservation(db: Db, actor: AdminActor, brandPrefix: 
   const supplierId = input.supplierId ?? (await defaultSupplier(db));
   try {
     return await withTransaction(db, async (tx) => {
-      const series = await lockSeries(tx, supplierId, "INVOICE", fy, seriesPrefix(brandPrefix, fy.code));
+      // Reservations always live in the default stream (0) of the FY.
+      const prefix = seriesPrefix(brandPrefix, fy.code);
+      const series = await lockSeries(tx, supplierId, "INVOICE", fy, prefix, defaultSeriesShape(prefix));
       if (series.status !== "ACTIVE") throw new AppError("CONFLICT", "Series is closed");
       if (input.startNo < series.next_number) {
         throw new AppError("RESERVATION_NOT_FUTURE", `Only future numbers can be reserved; the next number is ${series.next_number}`);

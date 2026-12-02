@@ -38,6 +38,7 @@ export function invoiceProcessor(deps: { db: Db; logger: Logger; issuance: Issua
         "event processed",
       );
       metrics.observe("invoice_accept_to_done_ms", Date.now() - event.createdAt.getTime());
+      metrics.inc("event_issuance_total", { type: event.type, outcome: outcome.kind });
       if (outcome.kind === "FAILED") {
         metrics.inc("invoice_events_failed_total", { code: outcome.code });
         captureError(new Error(`Event ${eventId} failed: ${outcome.code}`), { eventId, code: outcome.code });
@@ -50,6 +51,7 @@ export function invoiceProcessor(deps: { db: Db; logger: Logger; issuance: Issua
       const errorClass = classifyDbError(e);
       metrics.inc("invoice_processing_errors_total", { class: errorClass });
       deps.logger.warn({ eventId, attempt: job.attemptsMade + 1, errorClass, err: (e as Error).message }, "event processing error");
+      metrics.inc("event_issuance_total", { type: event.type, outcome: isFinalAttempt(job) ? "FAILED" : "TRANSIENT_ERROR" });
       if (isFinalAttempt(job)) {
         captureError(e, { eventId, errorClass });
         metrics.inc("invoice_events_failed_total", { code: "PROCESSING_ERROR" });

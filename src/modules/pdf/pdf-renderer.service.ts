@@ -248,12 +248,23 @@ export class PuppeteerPdfRenderer implements PdfRenderer {
   async render(html: string): Promise<Buffer> {
     if (this.closed) throw new Error("PDF renderer is closed");
     const waitStarted = performance.now();
-    const release = await this.limiter.acquire();
+    let release: () => void;
+    try {
+      release = await this.limiter.acquire();
+    } catch (e) {
+      if (e instanceof PdfRendererBusyError) metrics.inc("pdf_renders_rejected_total", { reason: "busy" });
+      throw e;
+    }
     metrics.observe("pdf_render_wait_ms", performance.now() - waitStarted);
     metrics.gauge("pdf_renders_in_flight", this.limiter.inFlight);
+    metrics.inc("pdf_renders_started_total");
+    let outcome: "ok" | "error" = "error";
     try {
-      return await this.renderInBrowser(html);
+      const pdf = await this.renderInBrowser(html);
+      outcome = "ok";
+      return pdf;
     } finally {
+      metrics.inc("pdf_renders_completed_total", { outcome });
       release();
       metrics.gauge("pdf_renders_in_flight", this.limiter.inFlight);
     }

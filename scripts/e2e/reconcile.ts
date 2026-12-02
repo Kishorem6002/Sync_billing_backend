@@ -6,6 +6,8 @@
  * Usable stand-alone against a test database:
  *   TEST_DATABASE_URL=... npx tsx scripts/e2e/reconcile.ts <testRunId> [documentDir]
  */
+// Must stay the first import: it snapshots the shell environment before any dotenv file is loaded.
+import { guardBenchmark } from "../lib/benchmark-guard";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -149,6 +151,8 @@ if (require.main === module) {
   (async () => {
     const url = process.env["TEST_DATABASE_URL"];
     if (!url) throw new Error("TEST_DATABASE_URL is required");
+    // Read-only, but it still connects: standalone runs must target the verified benchmark database.
+    await guardBenchmark({ script: "reconcile", databaseUrl: url });
     const db = createPrisma(url, 4);
     const out = await reconcile(db, process.argv[2] ?? "", undefined, undefined, process.argv[3]);
     console.log(JSON.stringify(out, null, 2));

@@ -11,9 +11,12 @@
  * --mixed-min N additionally runs the real worker process (src/worker/worker.ts, real Chrome,
  * filesystem storage) for N minutes under API load, sampling the worker's Node + Chrome memory.
  *
- * Refuses to run unless TEST_DATABASE_URL names a database containing "test".
+ * Refuses to run unless the benchmark guard (scripts/lib/benchmark-guard.ts) accepts the database
+ * and Redis targets.
  * Writes docs/memory-remediation/data/api-<label>.json.
  */
+// Must stay the first import: it snapshots the shell environment before any dotenv file is loaded.
+import { guardBenchmark } from "../lib/benchmark-guard";
 import "../../tests/setup-env";
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -49,7 +52,6 @@ const run = (name: string) => !only || only.split(",").includes(name);
 const dbUrl = process.env["TEST_DATABASE_URL"];
 const redisUrl = process.env["TEST_REDIS_URL"];
 if (!dbUrl || !redisUrl) throw new Error("TEST_DATABASE_URL and TEST_REDIS_URL are required (.env.test)");
-if (!/test/i.test(new URL(dbUrl).pathname)) throw new Error("Refusing: TEST_DATABASE_URL is not a test database");
 
 const APPS = ["EFIQ_ATS", "EFIQ_ONE", "EFIQ_BIOMETRIC", "EFIQ_REWARDS"];
 
@@ -59,6 +61,8 @@ async function snapshot(tag: string) {
 }
 
 async function main() {
+  // Before testDb()/createRedis(): the spawned worker inherits DATABASE_URL/REDIS_URL, which the guard checks too.
+  await guardBenchmark({ script: "api-harness", databaseUrl: dbUrl!, redisUrl: redisUrl! });
   const out: Record<string, unknown> = { label, startedAt: new Date().toISOString(), env: envInfo() };
   const phases: unknown[] = [];
   out["phases"] = phases;

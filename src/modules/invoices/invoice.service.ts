@@ -22,6 +22,8 @@ export interface IssuanceDeps {
   db: Db;
   invoicePrefix: string;
   creditNotePrefix: string;
+  /** INVOICE_MULTI_SERIES_ENABLED: issue app invoices from every configured stream (default off). */
+  multiSeries?: boolean;
 }
 
 export type ProcessOutcome = { kind: "ISSUED"; documentId: string; number: string } | { kind: "ALREADY_DONE" } | { kind: "FAILED"; code: string };
@@ -244,7 +246,7 @@ export async function issueInvoiceForEvent(deps: IssuanceDeps, eventId: string, 
           throw new AppError("AMOUNT_MISMATCH", "payment.amount does not equal the computed invoice total");
         }
 
-        const alloc = await allocateNumber(tx, supplier.id, "INVOICE", financialYearOf(now), deps.invoicePrefix);
+        const alloc = await allocateNumber(tx, supplier.id, "INVOICE", financialYearOf(now), deps.invoicePrefix, { multiSeries: deps.multiSeries });
         lockedAt = alloc.lockedAt;
         const branding = { integrationCode: integration.code, integrationName: integration.name, ...(integration.branding as object) };
         const invoice = await tx.invoice.create({

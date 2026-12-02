@@ -17,10 +17,12 @@ export function pdfProcessor(deps: PdfDeps & { logger: Logger }) {
     const started = Date.now();
     try {
       const outcome = await generateDocument(deps, documentId);
+      metrics.inc("pdf_generation_attempts_total", { outcome });
       deps.logger.info({ documentId, outcome, renderMs: Date.now() - started }, "document processed");
       return outcome;
     } catch (e) {
       const permanent = isPermanentDocumentError(e);
+      metrics.inc("pdf_generation_attempts_total", { outcome: permanent ? "PERMANENT_ERROR" : isFinalAttempt(job) ? "EXHAUSTED" : "TRANSIENT_ERROR" });
       deps.logger.warn({ documentId, attempt: job.attemptsMade + 1, permanent, err: (e as Error).message }, "document generation error");
       if (permanent || isFinalAttempt(job)) {
         await markDocumentFailed(deps.db, documentId, e);

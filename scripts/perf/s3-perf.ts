@@ -16,6 +16,8 @@
  *
  * Output: docs/s3-performance/data/<label>.json (relative to backend/).
  */
+// Must stay the first import: it snapshots the shell environment before env.ts loads .env.
+import { assertBenchmarkTarget, printBenchmarkTarget } from "../lib/benchmark-guard";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createHash, randomFillSync, randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -65,6 +67,8 @@ if (!plan) throw new Error(`unknown plan ${planName}`);
 
 const env = loadEnv();
 if (!env.S3_ROLE_ARN) throw new Error("S3_ROLE_ARN must be set: performance runs use the assumed role only");
+// Benchmark guard before any S3 client exists: explicit confirmation plus bucket/region/role allowlists.
+printBenchmarkTarget(assertBenchmarkTarget({ script: "s3-perf", s3: { bucket: env.S3_INVOICES_BUCKET, region: env.AWS_REGION, roleArn: env.S3_ROLE_ARN } }));
 const s3 = createS3ClientFromEnv(env);
 const storage = new S3DocumentStorage(s3, { bucket: env.S3_INVOICES_BUCKET, sse: env.S3_SSE, kmsKeyId: env.S3_KMS_KEY_ID, maxObjectBytes: 64 * MB });
 const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}`;

@@ -110,6 +110,7 @@ export class S3DocumentStorage implements DocumentStorage {
   private async putOnce(key: string, body: Buffer, sha256: string, contentType: string, opts: PutPdfOptions): Promise<StoredObject> {
     if (!HEX64.test(sha256)) throw new Error("putPdfOnce: sha256 must be 64 lowercase hex characters");
     const started = performance.now();
+    const object = contentType === "application/pdf" ? "pdf" : "asset";
     try {
       await this.s3.send(
         new PutObjectCommand({
@@ -127,11 +128,13 @@ export class S3DocumentStorage implements DocumentStorage {
         }),
       );
       metrics.observe("s3_put_ms", performance.now() - started, { outcome: "created" });
+      metrics.inc("s3_put_total", { object, outcome: "created" });
       return { key, sha256, created: true, verification: "UPLOADED" };
     } catch (e) {
       if (!isPreconditionFailed(e)) {
         metrics.observe("s3_put_ms", performance.now() - started, { outcome: "error" });
         metrics.inc("s3_errors_total", { op: "put", class: s3ErrorClass(e) });
+        metrics.inc("s3_put_total", { object, outcome: "error" });
         throw e;
       }
       metrics.inc("s3_precondition_failed_total");
@@ -141,6 +144,7 @@ export class S3DocumentStorage implements DocumentStorage {
     const existing = await this.existingObjectHash(key);
     if (existing.sha256 !== sha256) {
       metrics.inc("pdf_checksum_mismatch_total");
+      metrics.inc("s3_put_total", { object, outcome: "hash_mismatch" });
       throw new DocumentConsistencyError("HASH_MISMATCH", `Existing object ${key} has different content than the regenerated document`, {
         key,
         expectedSha256: sha256,
@@ -149,6 +153,7 @@ export class S3DocumentStorage implements DocumentStorage {
         ...(opts.sourceSha256 && { newSourceSha256: opts.sourceSha256 }),
       });
     }
+    metrics.inc("s3_put_total", { object, outcome: "existing_verified" });
     return { key, sha256, created: false, verification: "EXISTING_HASH_MATCH" };
   }
 

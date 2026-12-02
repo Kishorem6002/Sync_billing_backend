@@ -81,6 +81,9 @@ export async function dispatchOnce(deps: DispatcherDeps): Promise<number> {
     try {
       await withPublishTimeout(deps.publisher.publish(QUEUE_FOR_OUTBOX[row.kind], row.id, jobDataFor(row)), timeoutMs);
       done.push(row.id);
+      // Accepted by Redis. BullMQ ignores an add whose jobId (= outbox id) it still retains, so a
+      // re-publish is counted here but creates no second job.
+      metrics.inc("outbox_published_total", { kind: row.kind });
       if (row.attempts > 1) metrics.inc("outbox_republished_total", { kind: row.kind });
     } catch (e) {
       redisDown = e as Error;

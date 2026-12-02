@@ -8,17 +8,25 @@ export type Db = PrismaClient;
 /** Pool behind each client, kept so its usage can be reported (total / idle / waiting). */
 const pools = new WeakMap<PrismaClient, pg.Pool>();
 
+/** Fixed pool timeouts (pool size comes from DB_POOL_MAX). Exported for the capacity snapshot. */
+export const DB_POOL_SETTINGS = {
+  idleTimeoutMs: 30_000,
+  connectionTimeoutMs: 5_000,
+  statementTimeoutMs: 15_000,
+  idleInTransactionSessionTimeoutMs: 30_000,
+} as const;
+
 export function createPrisma(databaseUrl: string, poolMax: number): PrismaClient {
   const pool = new pg.Pool({
     connectionString: databaseUrl,
     max: poolMax,
-    idleTimeoutMillis: 30_000,
+    idleTimeoutMillis: DB_POOL_SETTINGS.idleTimeoutMs,
     // Bounded wait for a pooled connection; exhaustion surfaces as an error, never a hang.
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: DB_POOL_SETTINGS.connectionTimeoutMs,
     // Guard rail: no single statement may run away with a connection.
-    statement_timeout: 15_000,
+    statement_timeout: DB_POOL_SETTINGS.statementTimeoutMs,
     // A connection left idle inside an open transaction (e.g. a crashed caller) is reclaimed.
-    idle_in_transaction_session_timeout: 30_000,
+    idle_in_transaction_session_timeout: DB_POOL_SETTINGS.idleInTransactionSessionTimeoutMs,
     application_name: "sync-billing",
     // The adapter sends DateTime parameters without a UTC offset, so PostgreSQL reads them in
     // the session time zone. Pin the session to UTC so every stored instant is correct

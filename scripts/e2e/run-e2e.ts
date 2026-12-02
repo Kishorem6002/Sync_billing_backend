@@ -14,8 +14,11 @@
  *        [--real-pdf] [--out report.json]
  *
  * Destructive: truncates the test database and obliterates the test queues. Refuses to run
- * unless the database name contains "test" and the Redis port is not 6379.
+ * unless the benchmark guard (scripts/lib/benchmark-guard.ts) accepts both targets and the Redis
+ * port is not 6379.
  */
+// Must stay the first import: it snapshots the shell environment before any dotenv file is loaded.
+import { guardBenchmark } from "../lib/benchmark-guard";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -55,7 +58,7 @@ const runId = `run${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
 
 const dbUrl = process.env["TEST_DATABASE_URL"] ?? "";
 const redisUrl = process.env["TEST_REDIS_URL"] ?? "";
-if (!/test/i.test(new URL(dbUrl || "postgresql://x/none").pathname)) throw new Error("TEST_DATABASE_URL must name a database containing 'test'");
+if (!dbUrl) throw new Error("TEST_DATABASE_URL is required");
 if (!redisUrl || new URL(redisUrl).port === "6379" || new URL(redisUrl).port === "") throw new Error("TEST_REDIS_URL must point at an isolated Redis (not port 6379)");
 
 const docDir = resolve(process.env["E2E_DOCUMENT_DIR"] ?? join(process.cwd(), ".e2e-documents"));
@@ -75,6 +78,8 @@ const hist = () => {
 };
 
 async function main() {
+  // Before any connection, truncation or queue obliteration; children inherit these same URLs.
+  await guardBenchmark({ script: "run-e2e", databaseUrl: dbUrl, redisUrl });
   const db = createPrisma(dbUrl, 8);
   rmSync(docDir, { recursive: true, force: true });
   mkdirSync(docDir, { recursive: true });

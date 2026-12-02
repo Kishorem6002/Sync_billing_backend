@@ -23,8 +23,9 @@ export type RegisterEntry =
 export async function seriesRegister(db: Db, seriesId: string, afterSeq: number, limit: number) {
   const series = await db.invoiceSeries.findUnique({ where: { id: seriesId } });
   if (!series) throw new AppError("NOT_FOUND", "Series not found");
-  const from = afterSeq + 1;
-  const to = Math.min(afterSeq + limit, series.nextNumber - 1);
+  // A stream's range may start above 1 (operator-configured streams); nothing below it belongs to it.
+  const from = Math.max(afterSeq + 1, series.startNumber);
+  const to = Math.min(from - 1 + limit, series.nextNumber - 1);
   if (to < from) return { series, entries: [] as RegisterEntry[], nextCursor: null };
 
   const [invoices, creditNotes, reserved] = await Promise.all([

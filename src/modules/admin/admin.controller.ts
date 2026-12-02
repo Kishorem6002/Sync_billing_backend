@@ -51,6 +51,7 @@ import {
   replayCallback,
   replayEvent,
 } from "./admin.service";
+import { capacitySnapshot } from "./capacity.service";
 import {
   auditQuery,
   callbackListQuery,
@@ -82,6 +83,7 @@ export const adminHandlers = (deps: ApiDeps) => {
   const issuance: IssuanceDeps = {
     db: deps.db,
     invoicePrefix: deps.env.INVOICE_SERIES_PREFIX,
+    multiSeries: deps.env.INVOICE_MULTI_SERIES_ENABLED,
     creditNotePrefix: deps.env.CREDIT_NOTE_SERIES_PREFIX,
   };
   const ttl = deps.env.DOCUMENT_URL_TTL_SECONDS;
@@ -230,6 +232,7 @@ export const adminHandlers = (deps: ApiDeps) => {
       );
     }) as H,
     metrics: (async (_req, res) => void res.json(await operationalMetrics(deps))) as H,
+    capacity: (async (_req, res) => void res.json(await capacitySnapshot(deps))) as H,
 
     // ---- revenue analytics (aggregates only) ----
     revenue: (async (req, res) => void res.json(await revenueSummary(deps.db, parseQuery(req, revenueQuery)))) as H,

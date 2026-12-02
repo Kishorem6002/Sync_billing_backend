@@ -129,5 +129,6 @@ export function adminRoutes(deps: ApiDeps): Router {
   r.post("/callbacks/:id/replay", can("operations:replay"), a.replayCallback);
   r.get("/audit", can("audit:read"), a.listAudit);
   r.get("/metrics", can("operations:read"), a.metrics);
+  r.get("/capacity", can("operations:read"), a.capacity);
   return r;
 }

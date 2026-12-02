@@ -1,5 +1,6 @@
 import { Worker } from "bullmq";
 import { recordDbPoolGauges } from "../infrastructure/database/prisma";
+import { pdfLockDurationMs, workerCapacity } from "../infrastructure/monitoring/capacity";
 import { metrics, startMetricsReporter } from "../infrastructure/monitoring/metrics";
 import { flushSentry, captureError } from "../infrastructure/monitoring/sentry";
 import { closeQueues } from "../infrastructure/queues/queue.registry";
@@ -37,20 +38,23 @@ export async function collectWorkerGauges(deps: Pick<WorkerDeps, "db" | "queues"
   metrics.gauge("document_oldest_pending_age_s", oldestDoc ? Math.round((now - oldestDoc.issuedAt.getTime()) / 1000) : 0);
   metrics.gauge("callback_pending", pendingCallbacks);
   metrics.gauge("callback_oldest_pending_age_s", oldestCallback ? Math.round((now - oldestCallback.createdAt.getTime()) / 1000) : 0);
-  // Shared-series headroom (v1.4: one 5-digit series per prefix and FY). Alert well before 99,999.
+  // Series headroom (up to 999,999 per stream). Summed over the ACTIVE streams of the newest
+  // financial year per document type; alert well before it reaches zero.
   const series = await deps.db.invoiceSeries.findMany({
     where: { status: "ACTIVE" },
-    select: { documentType: true, nextNumber: true, maxNumber: true },
+    select: { documentType: true, fyCode: true, nextNumber: true, maxNumber: true },
     orderBy: { fyStart: "desc" },
-    take: 10,
+    take: 200,
   });
-  const seen = new Set<string>();
+  const newestFy = new Map<string, string>();
+  const remaining = new Map<string, number>();
   for (const s of series) {
-    if (seen.has(s.documentType)) continue; // newest financial year per document type only
-    seen.add(s.documentType);
-    const remaining = Math.max(0, s.maxNumber - s.nextNumber + 1);
-    metrics.gauge("series_numbers_remaining", remaining, { doc: s.documentType });
+    const fy = newestFy.get(s.documentType) ?? s.fyCode;
+    newestFy.set(s.documentType, fy);
+    if (s.fyCode !== fy) continue; // newest financial year per document type only
+    remaining.set(s.documentType, (remaining.get(s.documentType) ?? 0) + Math.max(0, s.maxNumber - s.nextNumber + 1));
   }
+  for (const [doc, n] of remaining) metrics.gauge("series_numbers_remaining", n, { doc });
   recordDbPoolGauges(deps.db, { process: "worker" });
   metrics.gauge("redis_ready", deps.bullConnection.status === "ready" && deps.kvRedis.status === "ready" ? 1 : 0);
 }
@@ -70,7 +74,7 @@ async function main() {
         connection,
         prefix,
         concurrency: env.WORKER_PDF_CONCURRENCY,
-        lockDuration: Math.max(60_000, env.PDF_RENDER_TIMEOUT_MS * 2),
+        lockDuration: pdfLockDurationMs(env),
       },
     ),
     new Worker(QUEUE_NAMES.callback, callbackProcessor({ db: deps.db, cipher: deps.cipher, policy: deps.callbackPolicy, logger }), {
@@ -81,6 +85,9 @@ async function main() {
   ];
   for (const w of workers) {
     const queue = QUEUE_LABEL[w.name] ?? w.name;
+    // started = picked up by this worker (includes retries and stalled re-runs); completed = the
+    // processor returned (for pdf this includes ALREADY_DONE / NOT_FOUND, see pdf_documents_completed_total).
+    w.on("active", () => metrics.inc("jobs_started_total", { queue }));
     w.on("completed", () => metrics.inc("jobs_completed_total", { queue }));
     w.on("failed", (job, err) => {
       metrics.inc("jobs_failed_total", { queue });
@@ -119,10 +126,17 @@ async function main() {
   });
   const reporter = startMetricsReporter({ logger, intervalMs: env.METRICS_LOG_INTERVAL_MS, collect: () => collectWorkerGauges(deps) });
 
+  // The capacity snapshot rides on the heartbeat (one extra SET per 15 s); it expires with it.
+  const workerRef = deps.workerId.slice(-8); // random suffix only: no hostname or pid leaves the process
   const beat = () =>
-    deps.kv
-      .set(redisKeys.workerHeartbeat(deps.workerId), new Date().toISOString(), 45)
-      .catch((e) => logger.warn({ err: (e as Error).message }, "heartbeat failed"));
+    Promise.all([
+      deps.kv.set(redisKeys.workerHeartbeat(deps.workerId), new Date().toISOString(), 45),
+      deps.kv.set(
+        redisKeys.workerCapacity(deps.workerId),
+        JSON.stringify(workerCapacity(env, { db: deps.db, bullStatus: deps.bullConnection.status, kvStatus: deps.kvRedis.status, workerRef })),
+        45,
+      ),
+    ]).catch((e) => logger.warn({ err: (e as Error).message }, "heartbeat failed"));
   await beat();
   const heartbeat = setInterval(beat, 15_000);
   logger.info({ workerId: deps.workerId, appEnv: env.APP_ENV }, "worker started");
@@ -137,7 +151,12 @@ async function main() {
     await Promise.allSettled([outbox.stop(), retry.stop(), reporter.stop()]);
     // Waits for active jobs to finish; no new jobs are taken.
     await Promise.allSettled(workers.map((w) => w.close()));
-    await Promise.allSettled([deps.renderer.close(), closeQueues(deps.queues), deps.kv.del(redisKeys.workerHeartbeat(deps.workerId))]);
+    await Promise.allSettled([
+      deps.renderer.close(),
+      closeQueues(deps.queues),
+      deps.kv.del(redisKeys.workerHeartbeat(deps.workerId)),
+      deps.kv.del(redisKeys.workerCapacity(deps.workerId)),
+    ]);
     await deps.db.$disconnect();
     deps.bullConnection.disconnect();
     deps.kvRedis.disconnect();

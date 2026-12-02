@@ -65,6 +65,11 @@ export function bootstrapWorker(): WorkerDeps {
             maxQueuedRenders: env.PDF_RENDER_QUEUE_MAX,
           }),
     callbackPolicy: { privateHostSuffixes: env.CALLBACK_PRIVATE_HOST_SUFFIXES },
-    issuance: { db, invoicePrefix: env.INVOICE_SERIES_PREFIX, creditNotePrefix: env.CREDIT_NOTE_SERIES_PREFIX },
+    issuance: {
+      db,
+      invoicePrefix: env.INVOICE_SERIES_PREFIX,
+      creditNotePrefix: env.CREDIT_NOTE_SERIES_PREFIX,
+      multiSeries: env.INVOICE_MULTI_SERIES_ENABLED,
+    },
   };
 }

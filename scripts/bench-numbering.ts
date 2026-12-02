@@ -1,11 +1,14 @@
 /**
  * Numbering load benchmark (PRD target: 200 invoices / minute sustained, peak 2,000).
- * Destructive: truncates the database. Refuses any database whose name lacks "test".
+ * Destructive: truncates the database. Runs only against a database that passes the benchmark
+ * guard (scripts/lib/benchmark-guard.ts: explicit confirmation, host allowlist, exact name, marker).
  *
  *   TEST_DATABASE_URL=postgresql://.../sync_billing_test npm run bench:numbering -- 2000 16
  *   (args: total invoices, parallel workers)
  * Run `npm test` once first (or `npx prisma migrate deploy`) so the schema exists.
  */
+// Must stay the first import: it snapshots the shell environment before any dotenv file is loaded.
+import { guardBenchmark } from "./lib/benchmark-guard";
 import "../tests/setup-env";
 import { createPrisma } from "../src/infrastructure/database/prisma";
 import { acceptEvent } from "../src/modules/events/event.service";
@@ -14,7 +17,8 @@ import { invoiceRequest, resetDb, seedIntegration, seedProduct, seedSupplier } f
 
 async function main() {
   const url = process.env["TEST_DATABASE_URL"];
-  if (!url || !new URL(url).pathname.includes("test")) throw new Error("Set TEST_DATABASE_URL to a database whose name contains 'test'");
+  if (!url) throw new Error("TEST_DATABASE_URL is required");
+  await guardBenchmark({ script: "bench-numbering", databaseUrl: url });
   const total = Number(process.argv[2] ?? 2000);
   const parallel = Number(process.argv[3] ?? 16);
   const db = createPrisma(url, parallel + 4);

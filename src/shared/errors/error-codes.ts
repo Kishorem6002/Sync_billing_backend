@@ -33,6 +33,8 @@ export const ErrorCodes = {
   SERVER_BUSY: { status: 503, retryable: true },
   /** A document series cannot be opened because its prefix already belongs to another series. */
   SERIES_CONFLICT: { status: 409, retryable: false },
+  /** Every stream of a series stayed locked by other issuers across bounded attempts; retried. */
+  SERIES_BUSY: { status: 503, retryable: true },
   INTERNAL: { status: 500, retryable: true },
 } as const;
 

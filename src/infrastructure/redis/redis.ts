@@ -18,8 +18,19 @@ export interface KeyValueStore {
   del(key: string): Promise<void>;
   expire(key: string, ttlSeconds: number): Promise<void>;
   countKeys(pattern: string): Promise<number>;
+  /** Values of at most `limit` keys matching `pattern` (SCAN + MGET; for small diagnostic key sets only). */
+  getByPattern(pattern: string, limit: number): Promise<string[]>;
   ping(): Promise<void>;
 }
+
+/** Client settings used by createRedis. Exported for the capacity snapshot. */
+export const REDIS_CLIENT_SETTINGS = {
+  connectTimeoutMs: 5_000,
+  /** BullMQ worker connections: null (blocking commands), offline queue on. */
+  bullMaxRetriesPerRequest: null,
+  /** Everything else fails fast so requests don't hang. */
+  kvMaxRetriesPerRequest: 2,
+} as const;
 
 /**
  * Address family: ioredis 6 already defaults to `family: 0` (IPv4 + IPv6 lookup, see
@@ -30,9 +41,9 @@ export function createRedis(url: string, opts: { forBullWorker?: boolean; name?:
   return new Redis(url, {
     connectionName: opts.name,
     // BullMQ workers require null (blocking commands); others fail fast so requests don't hang.
-    maxRetriesPerRequest: opts.forBullWorker ? null : 2,
+    maxRetriesPerRequest: opts.forBullWorker ? REDIS_CLIENT_SETTINGS.bullMaxRetriesPerRequest : REDIS_CLIENT_SETTINGS.kvMaxRetriesPerRequest,
     enableOfflineQueue: opts.forBullWorker ? true : false,
-    connectTimeout: 5_000,
+    connectTimeout: REDIS_CLIENT_SETTINGS.connectTimeoutMs,
     lazyConnect: false,
   });
 }
@@ -85,6 +96,21 @@ export class RedisKeyValueStore implements KeyValueStore {
       n += keys.length;
     } while (cursor !== "0" && n < 10_000);
     return n;
+  }
+
+  async getByPattern(pattern: string, limit: number) {
+    const keys: string[] = [];
+    let cursor = "0";
+    let scanned = 0;
+    do {
+      const [next, batch] = await this.redis.scan(cursor, "MATCH", pattern, "COUNT", 100);
+      cursor = next;
+      keys.push(...batch);
+      scanned++;
+    } while (cursor !== "0" && keys.length < limit && scanned < 1_000);
+    if (keys.length === 0) return [];
+    const values = await this.redis.mget(...keys.slice(0, limit));
+    return values.filter((v): v is string => v !== null);
   }
 
   async ping() {
@@ -149,6 +175,15 @@ export class MemoryKeyValueStore implements KeyValueStore {
   async countKeys(pattern: string) {
     const re = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
     return [...this.data.keys()].filter((k) => re.test(k) && this.live(k)).length;
+  }
+
+  async getByPattern(pattern: string, limit: number) {
+    const re = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+    return [...this.data.keys()]
+      .filter((k) => re.test(k))
+      .map((k) => this.live(k)?.value)
+      .filter((v): v is string => v !== undefined)
+      .slice(0, limit);
   }
 
   async ping() {

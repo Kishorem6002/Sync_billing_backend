@@ -73,6 +73,10 @@ export class Metrics {
   counter(name: string, labels?: Labels) {
     return this.counters.get(keyOf(name, labels)) ?? 0;
   }
+  /** Last value set for a gauge, or undefined if it was never set in this process. */
+  gaugeValue(name: string, labels?: Labels) {
+    return this.gauges.get(keyOf(name, labels));
+  }
   /** Counters are cumulative; histograms cover the interval since the previous snapshot. */
   snapshot(resetHistograms = true) {
     const out = {

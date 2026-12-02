@@ -86,11 +86,18 @@ const schema = z
     DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
     REDIS_URL: z.string().min(1),
 
-    INVOICE_SERIES_PREFIX: z.string().regex(/^[A-Z0-9]{1,8}$/),
+    // "<BRAND>/<FY>/" + up to 6 digits must fit CGST Rule 46(b)'s 16 characters: brand <= 4.
+    INVOICE_SERIES_PREFIX: z.string().regex(/^[A-Z0-9]{1,4}$/),
     CREDIT_NOTE_SERIES_PREFIX: z
       .string()
-      .regex(/^[A-Z0-9]{1,8}$/)
+      .regex(/^[A-Z0-9]{1,4}$/)
       .default("CN"),
+    /**
+     * Issue app invoices from every ACTIVE operator-configured stream of the FY (disjoint ranges of
+     * one visible prefix). Off by default, pending business/legal approval; with it off only the
+     * default stream is used even if other streams exist.
+     */
+    INVOICE_MULTI_SERIES_ENABLED: bool(false),
 
     PUBLIC_HOST: z.string().min(1),
     INTEGRATION_PUBLIC_ACCESS: bool(false),

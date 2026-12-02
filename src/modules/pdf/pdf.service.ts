@@ -84,6 +84,25 @@ export async function renderAndStore(
   return deps.storage.putPdfOnce(key, pinned.pdf, sha256Hex(pinned.pdf), { sourceSha256 });
 }
 
+/**
+ * Records a document's first transition to GENERATED (the guarded update matched): the completed-PDF
+ * throughput counter and its latency from issue and, for event-driven documents, from acceptance.
+ * Duplicate jobs and reconciliations of an already GENERATED document never reach this. The accept
+ * timestamp costs one primary-key read after commit; a failure there only skips the sample.
+ */
+async function recordDocumentCompleted(db: Db, type: "invoice" | "credit_note", issuedAt: Date, eventId: string | null): Promise<void> {
+  const now = Date.now();
+  metrics.inc("pdf_documents_completed_total", { type });
+  metrics.observe("document_issue_to_generated_ms", now - issuedAt.getTime(), { type });
+  if (!eventId) return;
+  try {
+    const event = await db.integrationEvent.findUnique({ where: { id: eventId }, select: { createdAt: true } });
+    if (event) metrics.observe("document_accept_to_generated_ms", now - event.createdAt.getTime(), { type });
+  } catch {
+    metrics.inc("metrics_sample_skipped_total", { metric: "document_accept_to_generated_ms" });
+  }
+}
+
 /** Errors no retry can fix: fail the document now and alert, instead of burning BullMQ attempts. */
 export const isPermanentDocumentError = (e: unknown) => e instanceof DocumentConsistencyError || e instanceof DocumentTooLargeError;
 
@@ -125,7 +144,7 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
     if (!stored.created) metrics.inc("pdf_reconciled_existing_total");
     // Reconciliation is safe to repeat: the guarded update matches at most once, so the
     // document callback below is created exactly once even with duplicate jobs or retries.
-    await withTransaction(
+    const transitioned = await withTransaction(
       deps.db,
       async (tx) => {
         const res = await tx.invoice.updateMany({
@@ -141,10 +160,12 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
             document_status: "GENERATED",
           });
         }
+        return res.count === 1;
       },
       { name: "record_document" },
     );
     metrics.inc("documents_generated_total", { type: "invoice" });
+    if (transitioned) await recordDocumentCompleted(deps.db, "invoice", invoice.issuedAt, invoice.eventId);
     return "GENERATED";
   }
 
@@ -190,11 +211,12 @@ export async function generateDocument(deps: PdfDeps, documentId: string): Promi
   };
   const stored = await renderAndStore(deps, objectKey(deps.appEnv, "credit-notes", note.series.fyCode, note.number), view, note.issuedAt);
   if (!stored.created) metrics.inc("pdf_reconciled_existing_total");
-  await deps.db.creditNote.updateMany({
+  const noteRes = await deps.db.creditNote.updateMany({
     where: { id: note.id, documentStatus: { not: "GENERATED" } },
     data: { documentStatus: "GENERATED", pdfS3Key: stored.key, pdfSha256: stored.sha256, pdfGeneratedAt: new Date() },
   });
   metrics.inc("documents_generated_total", { type: "credit_note" });
+  if (noteRes.count === 1) await recordDocumentCompleted(deps.db, "credit_note", note.issuedAt, note.eventId);
   return "GENERATED";
 }
 
