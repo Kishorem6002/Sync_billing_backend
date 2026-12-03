@@ -4,6 +4,7 @@ import { adminHandlers } from "../../modules/admin/admin.controller";
 import { authHandlers } from "../../modules/auth/auth.controller";
 import { adminAuthConfig } from "../../modules/auth/token.service";
 import { adminIntegrationHandlers } from "../../modules/integrations/integration.controller";
+import { isTestPurgeEnvironment } from "../../modules/invoices/test-purge.service";
 import { ADMIN_BODY_LIMIT } from "../../shared/config/constants";
 import { BRANDING_ASSET_MAX_BYTES } from "../../modules/catalog/branding.service";
 import type { ApiDeps } from "../../shared/types/deps";
@@ -43,6 +44,14 @@ export function adminRoutes(deps: ApiDeps): Router {
   r.post("/auth/login", loginLimiter, origin, auth.login);
   r.post("/auth/refresh", refreshLimiter, origin, auth.refresh);
   r.post("/auth/logout", origin, auth.logout);
+  // First-admin setup (public, open only while no portal account exists). The status probe is a
+  // safe method (Origin is not required for GET); setup itself requires Origin == CORS_ORIGIN.
+  const setupStatusLimiter = rateLimit(deps.kv, { bucket: "setup-status", windowSeconds: 60, limit: () => 30, subject: clientIp });
+  const setupLimiter = rateLimit(deps.kv, { bucket: "setup", windowSeconds: 900, limit: () => 10, subject: clientIp });
+  const registerLimiter = rateLimit(deps.kv, { bucket: "register", windowSeconds: 900, limit: () => 20, subject: clientIp });
+  r.get("/auth/setup-status", setupStatusLimiter, origin, auth.setupStatus);
+  r.post("/auth/setup", setupLimiter, origin, auth.setup);
+  r.post("/auth/register", registerLimiter, origin, auth.register);
 
   r.use(requireAdmin(deps, cfg));
   r.use(csrfProtection(deps.env.CORS_ORIGIN, cfg));
@@ -71,6 +80,8 @@ export function adminRoutes(deps: ApiDeps): Router {
   r.post("/users", can("users:manage"), auth.createUser);
   r.post("/users/:id/status", can("users:manage"), auth.setUserStatus);
   r.post("/users/:id/role", can("users:manage"), auth.setUserRole);
+  // Additional administrators (role fixed to ADMIN server side); login-page and dashboard flows.
+  r.post("/auth/admins", can("users:manage"), auth.createAdmin);
 
   // Suppliers and GST catalogue.
   r.get("/suppliers", can("catalog:read"), a.listSuppliers);
@@ -110,6 +121,11 @@ export function adminRoutes(deps: ApiDeps): Router {
 
   // Invoices, credit notes and documents.
   r.get("/invoices", can("invoices:read"), a.listInvoices);
+  // Test-invoice purge: never mounted in production (the service and the database refuse it too).
+  if (isTestPurgeEnvironment(deps.env.APP_ENV)) {
+    r.get("/invoices/test-purge/environment", can("invoices:purge_test"), a.testPurgeEnvironment);
+    r.post("/invoices/test-purge/bulk", can("invoices:purge_test"), a.purgeTestInvoicesBulk);
+  }
   r.get("/invoices/:id", can("invoices:read"), a.getInvoice);
   r.get("/invoices/:id/history", can("invoices:read"), a.invoiceHistory);
   r.post("/invoices/:id/cancel", can("invoices:cancel"), a.cancelInvoice);
@@ -117,6 +133,10 @@ export function adminRoutes(deps: ApiDeps): Router {
   r.get("/invoices/:id/document", can("documents:download"), a.invoiceDocument);
   r.get("/credit-notes/:id/document", can("documents:download"), a.creditNoteDocument);
   r.post("/documents/:id/regenerate", can("documents:regenerate"), a.regenerateDocument);
+  if (isTestPurgeEnvironment(deps.env.APP_ENV)) {
+    r.get("/invoices/:id/test-purge", can("invoices:purge_test"), a.testPurgeStatus);
+    r.delete("/invoices/:id", can("invoices:purge_test"), a.purgeTestInvoice);
+  }
 
   // Revenue analytics.
   r.get("/analytics/revenue", can("analytics:read"), a.revenue);

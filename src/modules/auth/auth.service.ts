@@ -46,6 +46,19 @@ export const createAdminSchema = z.strictObject({
 
 export const adminRoleSchema = z.strictObject({ role: z.enum(ADMIN_ROLES) });
 
+/**
+ * First-admin setup and protected "add administrator": name, email, password only. Strict, so a
+ * client-supplied `role` (or any other field) is rejected; the ADMIN role is assigned server side.
+ */
+export const adminAccountSchema = z.strictObject({
+  email: z
+    .email()
+    .max(254)
+    .transform((e) => e.toLowerCase()),
+  name: z.string().trim().min(1).max(100),
+  password: adminPasswordSchema,
+});
+
 export interface AdminPrincipal {
   id: string;
   email: string;
@@ -160,6 +173,94 @@ export async function ensureInitialAdmin(db: Db, input: z.infer<typeof createAdm
     await audit(tx, { actorType: "SYSTEM", action: "ADMIN_USER_SEEDED", entityType: "admin_user", entityId: u.id, details: { role: "ADMIN" } });
     return { created: true, email: u.email };
   });
+}
+
+/**
+ * Public setup is open only while the admin_user table is completely empty. Any existing portal
+ * account (seeded or created, ADMIN or FINANCE, active or disabled) closes it, so it can never be
+ * used to escalate past an existing account. Reveals nothing but this one boolean.
+ */
+export async function getSetupStatus(db: Db): Promise<{ needsSetup: boolean }> {
+  const any = await db.adminUser.findFirst({ select: { id: true } });
+  return { needsSetup: any === null };
+}
+
+/**
+ * Creates the first ADMIN from the login page. Exactly one of any number of concurrent calls can
+ * succeed: every call takes the same transaction-scoped advisory lock as the seed, then re-checks
+ * emptiness while holding it; later calls see the committed row and get 409. The cheap pre-check
+ * avoids hashing a password (CPU) once setup is complete.
+ */
+export async function setupInitialAdmin(db: Db, input: z.infer<typeof adminAccountSchema>, ctx: { ip?: string; requestId?: string }) {
+  const closed = () => new AppError("CONFLICT", "Initial setup has already been completed");
+  if (!(await getSetupStatus(db)).needsSetup) throw closed();
+  const passwordHash = await hashPassword(assertAdminPassword(input.password));
+  try {
+    return await withTransaction(
+      db,
+      async (tx) => {
+        // Same lock key as ensureInitialAdmin (seed): the seed and public setup serialise on it.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sb_initial_admin'))`;
+        if (await tx.adminUser.findFirst({ select: { id: true } })) throw closed();
+        const u = await tx.adminUser.create({
+          data: { email: input.email, name: input.name, role: "ADMIN", passwordHash },
+          select: { id: true, email: true, name: true, role: true, status: true, createdAt: true },
+        });
+        await audit(tx, {
+          actorType: "SYSTEM",
+          action: "ADMIN_USER_SEEDED",
+          entityType: "admin_user",
+          entityId: u.id,
+          details: { role: "ADMIN", method: "setup" },
+          ip: ctx.ip,
+          requestId: ctx.requestId,
+        });
+        return u;
+      },
+      { name: "admin_setup" },
+    );
+  } catch (e) {
+    if (isUniqueViolation(e)) throw closed();
+    throw e;
+  }
+}
+
+/**
+ * Additional administrator, created by an authenticated ADMIN (route permission users:manage).
+ * One service for the login-page and dashboard flows; the role is always ADMIN, set here.
+ */
+export function createAdditionalAdmin(db: Db, actor: AdminActor, input: z.infer<typeof adminAccountSchema>) {
+  return createAdminUser(db, actor, { ...input, role: ADMIN_ROLE });
+}
+
+/**
+ * Self-service administrator registration (POST /api/admin/auth/register). Always creates an
+ * active ADMIN with explicit role assignment and fails with 409 on duplicate email.
+ */
+export async function registerAdmin(db: Db, input: z.infer<typeof adminAccountSchema>, ctx: { ip?: string; requestId?: string }): Promise<AdminPrincipal> {
+  const passwordHash = await hashPassword(assertAdminPassword(input.password));
+  try {
+    return await withTransaction(db, async (tx) => {
+      const u = await tx.adminUser.create({
+        data: { email: input.email, name: input.name, role: ADMIN_ROLE, passwordHash },
+        select: { id: true, email: true, name: true, role: true },
+      });
+      await audit(tx, {
+        actorType: "ADMIN",
+        actorId: u.id,
+        action: "ADMIN_REGISTERED",
+        entityType: "admin_user",
+        entityId: u.id,
+        details: { role: ADMIN_ROLE, method: "register" },
+        ip: ctx.ip,
+        requestId: ctx.requestId,
+      });
+      return { id: u.id, email: u.email, name: u.name, role: u.role as AdminRole };
+    });
+  } catch (e) {
+    if (isUniqueViolation(e)) throw new AppError("CONFLICT", "An admin with this email already exists");
+    throw e;
+  }
 }
 
 export const resetPasswordSchema = adminPasswordSchema;

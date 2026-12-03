@@ -7,7 +7,7 @@
   "deploy": {
     "startCommand": "node dist/src/worker/worker.js",
     "restartPolicyType": "ALWAYS",
-    "drainingSeconds": "60",
+    "drainingSeconds": 60,
     "multiRegionConfig": {
       "asia-southeast1-eqsg3a": { "numReplicas": 1 }
     }

@@ -39,6 +39,7 @@ export async function lockInvoice(tx: Tx, invoiceId: string) {
 export const invoiceListSelect = {
   id: true,
   number: true,
+  isTest: true,
   invoiceDate: true,
   issuedAt: true,
   status: true,

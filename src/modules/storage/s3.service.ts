@@ -1,9 +1,16 @@
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createHash } from "node:crypto";
 import { metrics } from "../../infrastructure/monitoring/metrics";
 import { sha256Hex } from "../../shared/security/hmac";
-import { DocumentConsistencyError, ObjectTooLargeError, type DocumentStorage, type PutPdfOptions, type StoredObject } from "./storage.types";
+import {
+  DocumentConsistencyError,
+  ObjectTooLargeError,
+  StorageDeleteError,
+  type DocumentStorage,
+  type PutPdfOptions,
+  type StoredObject,
+} from "./storage.types";
 
 export interface S3StorageConfig {
   bucket: string;
@@ -105,6 +112,51 @@ export class S3DocumentStorage implements DocumentStorage {
       chunks.push(chunk);
     }
     return Buffer.concat(chunks, bytes);
+  }
+
+  /**
+   * Deletes every version (and delete marker) of exactly `key`, then verifies none is left. On a
+   * versioned bucket a plain DeleteObject would only hide the object behind a delete marker, so
+   * versions are removed explicitly. BypassGovernanceRetention is never sent: a version under
+   * Object Lock retention or legal hold fails the call (AccessDenied), and the purge stays pending.
+   */
+  async deleteTestObject(key: string): Promise<"DELETED" | "NOT_FOUND"> {
+    const versions = await this.listExactVersions(key);
+    if (versions.length === 0) return "NOT_FOUND";
+    for (const versionId of versions) {
+      try {
+        await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.bucket, Key: key, VersionId: versionId }));
+      } catch (e) {
+        metrics.inc("s3_errors_total", { op: "delete", class: s3ErrorClass(e) });
+        throw new StorageDeleteError("DeleteObject", key, e, versionId);
+      }
+    }
+    const left = await this.listExactVersions(key);
+    if (left.length > 0) {
+      const err = Object.assign(new Error(`S3 still holds ${left.length} version(s) of ${key} after deletion`), { name: "VersionsRemain" });
+      throw new StorageDeleteError("VerifyDeleted", key, err);
+    }
+    return "DELETED";
+  }
+
+  /** Version ids (including delete markers and the "null" version of unversioned buckets) of exactly `key`. */
+  private async listExactVersions(key: string): Promise<string[]> {
+    const ids: string[] = [];
+    let keyMarker: string | undefined;
+    let versionIdMarker: string | undefined;
+    for (;;) {
+      let r;
+      try {
+        r = await this.s3.send(new ListObjectVersionsCommand({ Bucket: this.cfg.bucket, Prefix: key, KeyMarker: keyMarker, VersionIdMarker: versionIdMarker }));
+      } catch (e) {
+        metrics.inc("s3_errors_total", { op: "list_versions", class: s3ErrorClass(e) });
+        throw new StorageDeleteError("ListObjectVersions", key, e);
+      }
+      for (const v of [...(r.Versions ?? []), ...(r.DeleteMarkers ?? [])]) if (v.Key === key && v.VersionId) ids.push(v.VersionId);
+      if (!r.IsTruncated) return ids;
+      keyMarker = r.NextKeyMarker;
+      versionIdMarker = r.NextVersionIdMarker;
+    }
   }
 
   private async putOnce(key: string, body: Buffer, sha256: string, contentType: string, opts: PutPdfOptions): Promise<StoredObject> {

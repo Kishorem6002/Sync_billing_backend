@@ -45,6 +45,7 @@ export async function listInvoicesPage(
     items: page.items.map((r) => ({
       id: r.id,
       number: r.number,
+      isTest: r.isTest,
       invoiceDate: toIsoDate(r.invoiceDate),
       issuedAt: r.issuedAt,
       status: r.status,

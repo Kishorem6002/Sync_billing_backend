@@ -16,7 +16,6 @@
     "test": "vitest run",
     "test:unit": "vitest run tests/unit tests/security",
     "test:db": "vitest run tests/integration tests/concurrency",
-    "bench:numbering": "tsx scripts/bench-numbering.ts",
     "lint": "prettier --check .",
     "format": "prettier --write ."
   },

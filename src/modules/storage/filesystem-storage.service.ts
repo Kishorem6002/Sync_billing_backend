@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { metrics } from "../../infrastructure/monitoring/metrics";
@@ -58,6 +58,21 @@ export class FilesystemDocumentStorage implements DocumentStorage {
       });
     }
     return { key, sha256, created: false, verification: "EXISTING_HASH_MATCH" };
+  }
+
+  /** Removes the file and its metadata sidecar; a missing file means it was already deleted. */
+  async deleteTestObject(key: string): Promise<"DELETED" | "NOT_FOUND"> {
+    const path = this.pathFor(key);
+    let found = false;
+    for (const p of [path, `${path}.meta.json`]) {
+      try {
+        await unlink(p);
+        if (p === path) found = true;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      }
+    }
+    return found ? "DELETED" : "NOT_FOUND";
   }
 
   async presignedGetUrl(key: string, _filename: string, ttlSeconds: number) {

@@ -38,6 +38,7 @@ import { createReservation, createReservationSchema, voidReservedNumbers, voidRe
 import { listSeries, seriesRegister } from "../invoice-series/series.service";
 import { adminCreditSchema, issueAdminCreditNote } from "../invoices/credit-note.service";
 import { issueReservedInvoice, reservedInvoiceSchema, type IssuanceDeps } from "../invoices/invoice.service";
+import { bulkPurgeSchema, isTestPurgeActive, purgeTestInvoice, purgeTestInvoicesBulk, testPurgeAvailability } from "../invoices/test-purge.service";
 import {
   adminDocumentUrl,
   callbackDetail,
@@ -179,6 +180,16 @@ export const adminHandlers = (deps: ApiDeps) => {
     // ---- invoices & credit notes ----
     listInvoices: (async (req, res) => void res.json(await listInvoicesPage(deps.db, parseQuery(req, invoiceListQuery)))) as H,
     getInvoice: (async (req, res) => void res.json(await invoiceDetail(deps.db, uuidParam(req, "id")))) as H,
+    // Test-invoice purge (mounted only in development/staging; see admin.routes.ts).
+    testPurgeEnvironment: (async (_req, res) => void res.json(await isTestPurgeActive({ db: deps.db, appEnv: deps.env.APP_ENV }))) as H,
+    testPurgeStatus: (async (req, res) =>
+      void res.json(await testPurgeAvailability({ db: deps.db, storage: deps.storage, appEnv: deps.env.APP_ENV }, uuidParam(req, "id")))) as H,
+    purgeTestInvoice: (async (req, res) =>
+      void res.json(await purgeTestInvoice({ db: deps.db, storage: deps.storage, appEnv: deps.env.APP_ENV }, actorOf(req), uuidParam(req, "id")))) as H,
+    purgeTestInvoicesBulk: (async (req, res) => {
+      const { ids } = parseBody(req, bulkPurgeSchema);
+      res.json(await purgeTestInvoicesBulk({ db: deps.db, storage: deps.storage, appEnv: deps.env.APP_ENV }, actorOf(req), ids));
+    }) as H,
     invoiceHistory: (async (req, res) => void res.json(await invoiceHistory(deps.db, uuidParam(req, "id"), parseQuery(req, invoiceHistoryQuery).limit))) as H,
     cancelInvoice: (async (req, res) => {
       const invoiceId = uuidParam(req, "id");

@@ -108,7 +108,8 @@ export const isPermanentDocumentError = (e: unknown) => e instanceof DocumentCon
 
 export type PdfOutcome = "GENERATED" | "ALREADY_DONE" | "NOT_FOUND";
 
-const objectKey = (appEnv: string, folder: string, fyCode: string, number: string) =>
+/** The one storage-key rule for invoice and credit-note PDFs (also used to validate purge keys). */
+export const objectKey = (appEnv: string, folder: "invoices" | "credit-notes", fyCode: string, number: string) =>
   `${appEnv}/${folder}/${fyCode}/${number.replace(/[^A-Za-z0-9]+/g, "-")}.pdf`;
 
 /**

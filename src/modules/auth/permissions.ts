@@ -33,6 +33,9 @@ export const PERMISSIONS = [
   "catalog:manage",
   "integrations:manage", // includes API keys and webhook secrets
   "users:manage", // create, enable/disable, change role
+  // Development/staging only: the purge routes are not mounted in production and the database
+  // rejects the operation there (docs/architecture/TEST_INVOICE_PURGE.md).
+  "invoices:purge_test",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 

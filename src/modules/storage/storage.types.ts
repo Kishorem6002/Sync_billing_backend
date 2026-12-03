@@ -34,6 +34,55 @@ export interface DocumentStorage {
   putObjectOnce?(key: string, body: Buffer, sha256: string, contentType: string): Promise<StoredObject>;
   /** Reads a whole object, refusing anything larger than `maxBytes`. */
   getObject?(key: string, maxBytes: number): Promise<Buffer>;
+  /**
+   * Test-invoice purge only (development/staging; the caller validates the key against the
+   * document key rules first). Removes every stored version of exactly `key` and verifies that
+   * none remains. Never bypasses Object Lock or retention: a protected version makes this throw.
+   * Resolves "NOT_FOUND" when nothing was stored (already deleted). Optional so narrow test
+   * doubles stay valid; both real drivers implement it.
+   */
+  deleteTestObject?(key: string): Promise<"DELETED" | "NOT_FOUND">;
+}
+
+/**
+ * A test-purge storage call failed. Keeps the original SDK error as `cause` plus the fields an
+ * operator needs to tell which permission or protection refused it (e.g. AccessDenied on
+ * ListObjectVersions = missing s3:ListBucketVersions; on DeleteObject = missing
+ * s3:DeleteObjectVersion, or Object Lock retention / legal hold).
+ */
+export class StorageDeleteError extends Error {
+  readonly code: string;
+  readonly httpStatus?: number;
+  readonly requestId?: string;
+
+  constructor(
+    readonly operation: "ListObjectVersions" | "DeleteObject" | "VerifyDeleted",
+    readonly key: string,
+    cause: unknown,
+    readonly versionId?: string,
+  ) {
+    const meta = (cause as { $metadata?: { httpStatusCode?: number; requestId?: string } } | undefined)?.$metadata;
+    const code = (cause as Error | undefined)?.name || "Error";
+    const detail = (cause as Error | undefined)?.message || String(cause);
+    super(
+      `${operation} ${key}${versionId ? ` (version ${versionId})` : ""} failed: ${code}${meta?.httpStatusCode ? ` (HTTP ${meta.httpStatusCode})` : ""}: ${detail}`,
+      { cause },
+    );
+    this.name = "StorageDeleteError";
+    this.code = code;
+    if (meta?.httpStatusCode !== undefined) this.httpStatus = meta.httpStatusCode;
+    if (meta?.requestId !== undefined) this.requestId = meta.requestId;
+  }
+
+  /** One line for test_invoice_purge.last_error. */
+  summary(): string {
+    const cause = this.cause as Error | undefined;
+    return (
+      `${this.code}${this.httpStatus ? ` (HTTP ${this.httpStatus})` : ""} on ${this.operation} ${this.key}` +
+      `${this.versionId ? ` version ${this.versionId}` : ""}${this.requestId ? ` [requestId ${this.requestId}]` : ""}` +
+      `${cause?.message ? `: ${cause.message}` : ""}`
+    );
+  }
 }
 
 /** The stored object exceeds the caller's limit (never read into memory beyond it). */

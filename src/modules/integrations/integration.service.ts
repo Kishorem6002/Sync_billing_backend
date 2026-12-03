@@ -1,4 +1,4 @@
-import type { Prisma } from "../../generated/prisma/client";
+import type { IntegrationStatus, Prisma } from "../../generated/prisma/client";
 import type { Db } from "../../infrastructure/database/prisma";
 import { withTransaction, isUniqueViolation } from "../../infrastructure/database/transaction";
 import type { KeyValueStore } from "../../infrastructure/redis/redis";
@@ -79,7 +79,7 @@ export async function verifySignedRequest(
   }
   if (!fresh) throw new AppError("NONCE_REUSED", "Nonce has already been used");
 
-  let effectiveStatus = key.integration.status;
+  let effectiveStatus: IntegrationStatus = key.integration.status;
   if (effectiveStatus === "PENDING") {
     effectiveStatus = await withTransaction(deps.db, async (tx) => {
       const activated = await tx.integration.updateMany({

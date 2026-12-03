@@ -6,7 +6,21 @@ import type { ApiDeps } from "../../shared/types/deps";
 import { adminStatusSchema } from "../admin/admin.validation";
 import { audit } from "../audit/audit.service";
 import { actorOf } from "../integrations/integration.controller";
-import { adminRoleSchema, createAdminSchema, createAdminUser, listAdminUsers, login, loginSchema, setAdminRole, setAdminStatus } from "./auth.service";
+import {
+  adminAccountSchema,
+  adminRoleSchema,
+  createAdditionalAdmin,
+  createAdminSchema,
+  createAdminUser,
+  getSetupStatus,
+  listAdminUsers,
+  login,
+  loginSchema,
+  registerAdmin,
+  setAdminRole,
+  setAdminStatus,
+  setupInitialAdmin,
+} from "./auth.service";
 import { permissionsOf } from "./permissions";
 import { revokeFamily } from "./refresh-token.repository";
 import {
@@ -75,6 +89,30 @@ export const authHandlers = (deps: ApiDeps, cfg: AdminAuthConfig) => ({
     }
     clearAuthCookies(res, cfg);
     res.status(204).end();
+  }) as RequestHandler,
+
+  /** Public: only { needsSetup }. Never returns any account data. */
+  setupStatus: (async (_req, res) => {
+    res.json(await getSetupStatus(deps.db));
+  }) as RequestHandler,
+
+  /** Public, once: creates the first ADMIN while no portal account exists (409 afterwards). No session is started. */
+  setup: (async (req, res) => {
+    const u = await setupInitialAdmin(deps.db, parseBody(req, adminAccountSchema), { ip: req.ip, requestId: req.requestId });
+    res.status(201).json({ user: { id: u.id, email: u.email, name: u.name, role: u.role } });
+  }) as RequestHandler,
+
+  /** Public sign-up: creates a new active ADMIN and signs them in directly. */
+  register: (async (req, res) => {
+    const principal = await registerAdmin(deps.db, parseBody(req, adminAccountSchema), { ip: req.ip, requestId: req.requestId });
+    const tokens = await issueTokensForLogin(deps.db, cfg, principal);
+    setAuthCookies(res, cfg, tokens);
+    res.status(201).json({ user: principal, ...sessionInfo(cfg, tokens) });
+  }) as RequestHandler,
+
+  /** Authenticated ADMIN only (users:manage): adds another ADMIN. Used by the login page and the dashboard. */
+  createAdmin: (async (req, res) => {
+    res.status(201).json(await createAdditionalAdmin(deps.db, actorOf(req), parseBody(req, adminAccountSchema)));
   }) as RequestHandler,
 
   me: ((req, res) => {

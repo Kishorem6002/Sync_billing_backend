@@ -443,6 +443,9 @@ model Invoice {
   pdfGeneratedAt      DateTime?      @map("pdf_generated_at") @db.Timestamptz(3)
   cancelledAt         DateTime?      @map("cancelled_at") @db.Timestamptz(3)
   createdById         String?        @map("created_by_id") @db.Uuid
+  /// Set ONLY by the database at insert (deployment_environment + series prefix); immutable.
+  /// Application-supplied values are overwritten. Always false in production.
+  isTest              Boolean        @default(false) @map("is_test")
 
   series      InvoiceSeries @relation(fields: [seriesId], references: [id])
   supplier    Supplier      @relation(fields: [supplierId], references: [id])
@@ -512,6 +515,8 @@ model CreditNote {
   pdfSha256       String?        @map("pdf_sha256") @db.Char(64)
   pdfGeneratedAt  DateTime?      @map("pdf_generated_at") @db.Timestamptz(3)
   createdById     String?        @map("created_by_id") @db.Uuid
+  /// Set ONLY by the database at insert (true only for credit notes of test invoices); immutable.
+  isTest          Boolean        @default(false) @map("is_test")
 
   series  InvoiceSeries    @relation(fields: [seriesId], references: [id])
   invoice Invoice          @relation(fields: [invoiceId], references: [id])
@@ -645,4 +650,36 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([createdAt])
   @@map("audit_log")
+}
+
+/// One immutable, operator-written row naming this deployment. Missing means "production" for
+/// every test-purge decision (fail closed). See docs/architecture/TEST_INVOICE_PURGE.md.
+model DeploymentEnvironment {
+  singleton  Boolean  @id @default(true)
+  kind       String
+  recordedAt DateTime @default(now()) @map("recorded_at") @db.Timestamptz(3)
+
+  @@map("deployment_environment")
+}
+
+/// Test-invoice purge operation (development/staging only; insert guarded by the database).
+/// Retained after completion. Storage is deleted before any database row.
+model TestInvoicePurge {
+  id                 String    @id @default(uuid()) @db.Uuid
+  invoiceId          String    @unique @map("invoice_id") @db.Uuid
+  invoiceNumber      String    @map("invoice_number")
+  documentNumbers    String[]  @map("document_numbers")
+  objectKeys         String[]  @map("object_keys")
+  /// PENDING | COMPLETED (CHECK constraint in SQL)
+  status             String    @default("PENDING")
+  storageConfirmedAt DateTime? @map("storage_confirmed_at") @db.Timestamptz(3)
+  attempts           Int       @default(0)
+  lastError          String?   @map("last_error")
+  requestedById      String    @map("requested_by_id") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  completedAt        DateTime? @map("completed_at") @db.Timestamptz(3)
+
+  @@index([documentNumbers], map: "test_invoice_purge_numbers_idx", type: Gin)
+  @@map("test_invoice_purge")
 }
